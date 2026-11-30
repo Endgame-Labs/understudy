@@ -5,11 +5,15 @@
 //!                                 per question: spec, key, fit metadata (readout, mode, threshold, novelty floor,
 //!                                 CV report), audit window, and the example window (seq, kind, state hash,
 //!                                 label, lead probabilities, encoding key)
-//! DIR/fits/<key>.safetensors      the fit's arrays: pool.{mu,sd,coef,intercept}, attn.{mu,sd,q,w,b}, refs
+//! DIR/fits.<gen>/<key>.safetensors the fit's arrays: pool.{mu,sd,coef,intercept}, attn.{mu,sd,q,w,b}, refs
 //! DIR/states/<enc>.safetensors    one encoding per state: part<i>.pool (F32) and part<i>.tokens (BF16 [t, h])
 //! ```
 //! The safetensors files are standard (8-byte header length, JSON header, little-endian data), so numpy or the
 //! `safetensors` package read them. Encodings are written once and removed when no example references them.
+//!
+//! A save is crash-safe: the fits go to a new `fits.<gen>` directory, `snapshot.json` (which names that directory) is
+//! replaced last by a rename, and only then are the previous fits and unreferenced encodings removed. A crash at any
+//! point leaves either the old snapshot or the new one, never new arrays under old metadata.
 
 use crate::encoder::{Encoder, Encoding, Part, Slot};
 use crate::shape::BlendStd;
@@ -29,7 +33,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-pub const FORMAT: &str = "understudy-snapshot/1";
+pub const FORMAT: &str = "understudy-snapshot/2";
+/// The previous format, still read: the same layout with the fits in `DIR/fits/`.
+const FORMAT_V1: &str = "understudy-snapshot/1";
+
+fn readable_format(f: &str) -> bool {
+    f == FORMAT || f == FORMAT_V1
+}
+
+fn default_fits_dir() -> String {
+    "fits".into()
+}
 
 // ---------------------------------------------------------------- safetensors
 
@@ -74,11 +88,31 @@ pub fn write_safetensors(path: &Path, tensors: &[(&str, Vec<usize>, Arr)], meta:
     write_atomic(path, &out)
 }
 
+/// Write a file atomically: a temporary file in the same directory, flushed to disk, then renamed over `path`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).with_context(|| tmp.display().to_string())?;
+    let mut f = std::fs::File::create(&tmp).with_context(|| tmp.display().to_string())?;
+    f.write_all(bytes).and_then(|()| f.sync_all()).with_context(|| tmp.display().to_string())?;
+    drop(f);
     std::fs::rename(&tmp, path).with_context(|| path.display().to_string())?;
     Ok(())
+}
+
+/// Flush a directory's entries (new and renamed files) to disk; best effort (not every platform can open a directory).
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// A name for a new save's fits directory, `fits.<n>`, that no directory in `dir` has yet.
+fn new_fits_dir_name(dir: &Path) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    (0u32..)
+        .map(|i| format!("fits.{now:x}{}", if i == 0 { String::new() } else { format!("-{i}") }))
+        .find(|n| !dir.join(n).exists())
+        .expect("a free name")
 }
 
 /// A safetensors file read whole.
@@ -135,6 +169,9 @@ impl SafeTensors {
 #[derive(Serialize, Deserialize)]
 struct SnapshotFile {
     format: String,
+    /// The directory (under the snapshot's) that holds this save's fits.
+    #[serde(default = "default_fits_dir")]
+    fits: String,
     encoder: Value,
     featurizer: crate::encoder::Featurizer,
     settings: Settings,
@@ -303,14 +340,17 @@ pub fn exists(dir: &Path) -> bool {
 pub fn read_meta(dir: &Path) -> Result<Value> {
     let p = dir.join("snapshot.json");
     let v: Value = serde_json::from_slice(&std::fs::read(&p).with_context(|| p.display().to_string())?)?;
-    ensure!(matches!(v.get("format").and_then(Value::as_str), Some(FORMAT)), "{}: not a {FORMAT} snapshot", p.display());
+    ensure!(v.get("format").and_then(Value::as_str).is_some_and(readable_format), "{}: not a {FORMAT} snapshot", p.display());
     Ok(v)
 }
 
 /// Save the proxy's state to `dir`.
 pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir.join("fits"))?;
     std::fs::create_dir_all(dir.join("states"))?;
+    // a fresh directory for this save's fits: the ones snapshot.json names now stay intact until it is replaced
+    let fits_name = new_fits_dir_name(dir);
+    let fits = dir.join(&fits_name);
+    std::fs::create_dir_all(&fits)?;
     let mut live: HashSet<String> = HashSet::new();
     for s in &proxy.understudents {
         for e in &s.examples {
@@ -328,10 +368,10 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
         let one = s.serving();
         if ladder {
             for t in &s.tiers {
-                write_fit(&dir.join("fits").join(format!("{}.{}.safetensors", s.key, t.kind.name())), &t.serving.fit)?;
+                write_fit(&fits.join(format!("{}.{}.safetensors", s.key, t.kind.name())), &t.serving.fit)?;
             }
         } else {
-            write_fit(&dir.join("fits").join(format!("{}.safetensors", s.key)), &one.fit)?;
+            write_fit(&fits.join(format!("{}.safetensors", s.key)), &one.fit)?;
         }
         understudents.push(UnderstudentFile {
             name: s.name.clone(),
@@ -364,6 +404,7 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
     }
     let pf = SnapshotFile {
         format: FORMAT.into(),
+        fits: fits_name.clone(),
         encoder: proxy.encoder.fingerprint(),
         featurizer: proxy.fz.clone(),
         settings: proxy.settings.clone(),
@@ -372,8 +413,18 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
         seq: proxy.seq,
         understudents,
     };
+    sync_dir(&fits);
+    sync_dir(&dir.join("states"));
     write_atomic(&dir.join("snapshot.json"), &serde_json::to_vec_pretty(&pf)?)?;
-    // drop encodings no example references any more
+    sync_dir(dir);
+    // the new snapshot is in place: drop the previous saves' fits and the encodings no example references any more
+    for f in std::fs::read_dir(dir)? {
+        let p = f?.path();
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        if p.is_dir() && (name == "fits" || name.starts_with("fits.")) && name != fits_name {
+            std::fs::remove_dir_all(&p)?;
+        }
+    }
     for f in std::fs::read_dir(dir.join("states"))? {
         let p = f?.path();
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
@@ -593,9 +644,11 @@ pub fn load(dir: &Path, encoder: Arc<dyn Encoder>, lead: Option<Box<dyn Lead>>,
     let p = dir.join("snapshot.json");
     let pf: SnapshotFile = serde_json::from_slice(&std::fs::read(&p).with_context(|| p.display().to_string())?)
         .with_context(|| format!("{}: not a readable snapshot", p.display()))?;
-    if pf.format != FORMAT {
-        bail!("{}: format {:?}, this understudy reads {FORMAT}", p.display(), pf.format);
+    if !readable_format(&pf.format) {
+        bail!("{}: format {:?}, this understudy reads {FORMAT} and {FORMAT_V1}", p.display(), pf.format);
     }
+    ensure!(pf.fits == "fits" || (pf.fits.starts_with("fits.") && !pf.fits.contains(['/', '\\'])), "{}: bad fits directory {:?}", p.display(), pf.fits);
+    let fits = dir.join(&pf.fits);
     let fp = encoder.fingerprint();
     ensure!(pf.encoder == fp, "{}: the snapshot's features come from encoder {}, but this one is {}", p.display(), pf.encoder, fp);
     ensure!(pf.featurizer.hidden == encoder.hidden(), "hidden size mismatch");
@@ -624,11 +677,11 @@ pub fn load(dir: &Path, encoder: Arc<dyn Encoder>, lead: Option<Box<dyn Lead>>,
             ensure!(sf.tiers.len() == tiers.len(), "question {} has {} tiers, the snapshot's ladder {}", sf.name, sf.tiers.len(), tiers.len());
             for (t, tf) in tiers.iter_mut().zip(sf.tiers) {
                 ensure!(t.kind == tf.kind, "question {}: tier {} where the ladder has {}", sf.name, tf.kind.name(), t.kind.name());
-                let fit = read_fit(&dir.join("fits").join(format!("{}.{}.safetensors", sf.key, t.kind.name())), tf.fit)?;
+                let fit = read_fit(&fits.join(format!("{}.{}.safetensors", sf.key, t.kind.name())), tf.fit)?;
                 t.serving = Serving { fit: Arc::new(fit), audits: tf.audits.into_iter().collect(), demoted: tf.demoted };
             }
         } else {
-            let fit = read_fit(&dir.join("fits").join(format!("{}.safetensors", sf.key)), sf.fit)?;
+            let fit = read_fit(&fits.join(format!("{}.safetensors", sf.key)), sf.fit)?;
             tiers[0].serving = Serving { fit: Arc::new(fit), audits: sf.audits.into_iter().collect(), demoted: sf.demoted };
         }
         let mut st = Understudent::new(&sf.name, sf.question, proxy.settings.fit.understudent, tiers);

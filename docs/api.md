@@ -426,7 +426,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--prefer-fast EPS` | off | `--understudent auto`: serve the cheapest graduating candidate (by a deterministic cost model) whose coverage is within EPS of the best ([auto](understudents/auto.md#prefer-fast)) |
 | `--local-wait-ms` | 5 | how long a request waits for a busy namespace before it is forwarded |
 | `--queue` | 1024 | learning queue per namespace; when full jobs are dropped and counted |
-| `--save-every` | 200 | save snapshots every N learned requests (also at shutdown and when idle) |
+| `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`) |
 | `--timeout-secs` | 120 | upstream request timeout (for a passed-through stream, the longest wait for the next bytes) |
 | `--max-conns` | 512 | concurrent connections (a thread each); more get a 503 |
 | `--max-body-mib` | 64 | largest request body |

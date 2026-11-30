@@ -1851,8 +1851,12 @@ impl Drop for Server {
     }
 }
 
-/// Serve until killed.
+/// Serve until SIGTERM or SIGINT, then shut down cleanly: stop accepting, drain race lead calls and audits, finish the
+/// queued learning, and save every namespace's snapshot. A second signal during that shutdown exits at once (130).
 pub fn run(cfg: ServeConfig) -> Result<()> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    // registered before the listener exists, so a signal that arrives during startup is not lost
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT]).context("installing the SIGTERM and SIGINT handlers")?;
     let mode = cfg.mode;
     let routes: Vec<String> = cfg.routes.iter().map(|r| format!("{} -> {}{}{}", r.pattern, r.url, if r.chat.is_some() { " (chat)" } else if r.clef.is_some() { " (clef)" } else { "" }, if r.bearer.is_some() { " (bearer)" } else { "" })).collect();
     let srv = start(cfg)?;
@@ -1860,9 +1864,20 @@ pub fn run(cfg: ServeConfig) -> Result<()> {
     for r in routes {
         eprintln!("understudy serve:   {r}");
     }
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
+    let Some(sig) = signals.forever().next() else { bail!("the signal handler stopped") };
+    eprintln!("understudy serve: {}: shutting down (saving snapshots); send it again to exit at once", if sig == SIGINT { "SIGINT" } else { "SIGTERM" });
+    let handle = signals.handle();
+    let again = std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            eprintln!("understudy serve: second signal: exiting without finishing the shutdown");
+            std::process::exit(130);
+        }
+    });
+    srv.stop();
+    handle.close();
+    let _ = again.join();
+    eprintln!("understudy serve: stopped");
+    Ok(())
 }
 
 // ---- a small HTTP/1.1 server ---------------------------------------------------------------------------------

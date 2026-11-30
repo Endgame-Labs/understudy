@@ -66,6 +66,7 @@ docker run --rm ghcr.io/endgame-labs/understudy:preview --version
 | Volume | `/data` (snapshots and state; mount a named volume or a host directory so a restart keeps what was learned) |
 | Arguments | the same as `understudy serve`; see the [API](api.md#modes-and-serve-options) |
 | Tags | `preview` follows the latest pre-release; versioned tags match release tags |
+| Stop | `docker stop` sends `SIGTERM`, and Understudy saves its snapshots before it exits. Shutdown can wait up to 30 s for outstanding lead calls, so give it more than Docker's default 10 s: `docker stop -t 45`, or `--stop-timeout 45` on `docker run` |
 
 The listener has no authentication. Publishing the port exposes every request, and the lead credentials Understudy forwards, to
 anything that can reach it. Bind it to a private interface (for example `-p 127.0.0.1:8787:8787`) or put it behind an

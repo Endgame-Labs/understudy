@@ -11,6 +11,19 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - A release process: `RELEASING.md` with the release steps, an `[Unreleased]` changelog section that each change adds to,
   and `scripts/set-version`, which sets the version in `Cargo.toml`, `Cargo.lock`, and the pinned install commands.
 
+### Changed
+
+- The snapshot format is `understudy-snapshot/2`: each save writes its fits to a new `fits.<gen>` directory named in
+  `snapshot.json`. Version 1 snapshots still load and are rewritten in the new format at the next save. (#16)
+
+### Fixed
+
+- `understudy serve` handles `SIGTERM` and `SIGINT`: it stops accepting, drains race lead calls and audits, finishes the
+  queued learning, saves every snapshot, and exits 0. Before, the process died without saving, and everything learned since
+  the last periodic save was lost, including demotions. (#16)
+- A snapshot save is crash-safe: `snapshot.json` is replaced last, by a rename, so a crash mid-save can no longer pair new
+  fits with old metadata. (#16)
+
 ## [0.1.0-preview.2] - 2026-11-02
 
 ### Changed

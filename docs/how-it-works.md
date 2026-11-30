@@ -206,7 +206,11 @@ flowchart LR
 
 - A request thread parses the body, forwards, answers the client, and *then* hands the rest to helper threads.
 - Each upstream and model namespace has one worker that owns its learners. It learns, refits, audits, and saves the snapshot
-  (every `--save-every` learned requests, at shutdown, and when idle).
+  (every `--save-every` learned requests, when idle, and at shutdown).
+- `SIGTERM` or `SIGINT` (Ctrl-C, `kill`, `docker stop`, `systemctl stop`) shuts the server down cleanly: it stops accepting
+  connections, waits up to 30 s for race lead calls and audits, processes the queued learning jobs, saves every namespace,
+  and exits 0. A second signal exits at once with status 130. A save writes its fits to a new directory and replaces
+  `snapshot.json` last, so a crash mid-save leaves the previous snapshot intact.
 - The queue is bounded (`--queue`, default 1024 per namespace). When it is full the job is dropped and counted
   (`learn_dropped` in `/status`), never waited for. A refit therefore stalls neither responses nor other namespaces.
 - In `serve` mode a request waits at most `--local-wait-ms` (default 5 ms) for the namespace lock. If a refit holds it

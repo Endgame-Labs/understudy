@@ -315,3 +315,51 @@ fn prefer_fast_cost_of_probe_depends_on_the_state_length() {
     let (short, long) = (cost(1), cost(40));
     assert!(long > short * 2.0, "short {short} long {long}");
 }
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("understudy-auto-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn fits_dirs(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n == "fits" || n.starts_with("fits.")).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn each_save_writes_new_fits_and_swaps_them_in_with_snapshot_json() {
+    use understudy::snapshot;
+    let lines = stream(260, 3, true);
+    let (mut p, si) = auto(Arc::new(Spy::default()), Some(replay_lead(&lines)), 0.1, |_| {});
+    run(&mut p, &lines);
+    let dir = tmp("fits-swap");
+    snapshot::save(&p, &dir).unwrap();
+    let first = fits_dirs(&dir);
+    assert_eq!(first.len(), 1, "{first:?}");
+    // a save interrupted after writing its fits (and before snapshot.json) leaves a directory nothing names
+    std::fs::create_dir_all(dir.join("fits.interrupted")).unwrap();
+    std::fs::write(dir.join("fits.interrupted").join("junk.safetensors"), b"partial").unwrap();
+    let q = snapshot::load(&dir, Arc::new(Spy::default()), None, |_| {}).unwrap();
+    assert_eq!(q.understudents[si].serving_name(), p.understudents[si].serving_name(), "the interrupted save does not affect the load");
+    snapshot::save(&p, &dir).unwrap();
+    let second = fits_dirs(&dir);
+    assert_eq!(second.len(), 1, "the previous fits and the interrupted ones are removed: {second:?}");
+    assert_ne!(first, second, "a save never rewrites the fits the current snapshot.json names");
+    let meta = snapshot::read_meta(&dir).unwrap();
+    assert_eq!(meta["fits"], second[0].as_str());
+    assert_eq!(meta["format"], "understudy-snapshot/2");
+    // a version 1 snapshot (fits in DIR/fits, no "fits" field) still loads
+    std::fs::rename(dir.join(&second[0]), dir.join("fits")).unwrap();
+    let mut v1 = meta.clone();
+    v1["format"] = json!("understudy-snapshot/1");
+    v1.as_object_mut().unwrap().remove("fits");
+    std::fs::write(dir.join("snapshot.json"), serde_json::to_vec(&v1).unwrap()).unwrap();
+    let q = snapshot::load(&dir, Arc::new(Spy::default()), None, |_| {}).unwrap();
+    assert_eq!(q.understudents[si].serving_name(), p.understudents[si].serving_name());
+    assert_eq!(q.understudents[si].examples.len(), p.understudents[si].examples.len());
+    snapshot::save(&q, &dir).unwrap();
+    assert!(!dir.join("fits").exists(), "the first save in the new format retires DIR/fits");
+    let _ = std::fs::remove_dir_all(&dir);
+}

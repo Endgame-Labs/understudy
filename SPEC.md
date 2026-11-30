@@ -760,8 +760,10 @@ its own `Proxy` (its own mutex, its own snapshot under `--snapshot-dir/<upstream
 learned requests, at shutdown, and when idle). Rune and Jev, or `jev-latest` and `jev-preview`, never share a learner. The
 queue is bounded (`--queue`, default 1024 per namespace); when it is full the job is dropped and counted (`learn_dropped`
 in `/status` and the capture line), never waited for. A refit therefore stalls neither responses nor other namespaces.
-Shutdown first waits (up to 30 s) for outstanding race lead calls and audits, so a late lead answer is still recorded as an
-audit and a training example before snapshots are saved; anything still running after that is logged as abandoned.
+`SIGTERM` and `SIGINT` start a shutdown (exit status 0 when it completes; a second signal exits at once with 130). Shutdown
+stops accepting, then waits (up to 30 s) for outstanding race lead calls and audits, so a late lead answer is still
+recorded as an audit and a training example; anything still running after that is logged as abandoned. The queued learning
+jobs are then processed and every namespace is saved.
 
 **Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration
 (never its key), recorded in the saved snapshot. A snapshot directory is named by route and model only, so a snapshot whose recorded
@@ -811,16 +813,16 @@ request): added p50 0.27 to 0.48 ms, p95 1.2 to 1.3 ms, p99 1.4 to 2.1 ms, no di
 endpoint takes `http://127.0.0.1:8787/v1/systemone`; one that takes an origin takes `http://127.0.0.1:8787`. The
 upstream keys are the leads' (`key_env`, `--route-key-env`), not the caller's. See [docs/api.md](docs/api.md).
 
-### Snapshot format (`understudy-snapshot/1`)
+### Snapshot format (`understudy-snapshot/2`)
 
 ```
-DIR/snapshot.json                 format, encoder fingerprint, featurizer (layers, attn layer, pair), settings, lead,
+DIR/snapshot.json                 format, fits directory, encoder fingerprint, featurizer (layers, attn layer, pair), settings, lead,
                                audit RNG state, sequence counter; per question: spec, key, fit metadata (readout,
                                mode, threshold, novelty floor, CV report), audit window, demoted, since_refit, and
                                the example window (seq, kind, state hash, label, lead probs, encoding key)
-DIR/fits/<key>.safetensors     pool.{mu,sd,coef,intercept}, attn.{mu,sd,q,w,b}, sparse.{coef,intercept} (keywords, blend), neighbors.{vecs,y},
+DIR/fits.<gen>/<key>.safetensors pool.{mu,sd,coef,intercept}, attn.{mu,sd,q,w,b}, sparse.{coef,intercept} (keywords, blend), neighbors.{vecs,y},
                                blend.{shape_mu,shape_sd,...} (blend's standardizers), memo.{sig,exact,y,conf}, refs (novelty
-                               vectors); a ladder's tiers (and an auto race's candidates) are fits/<key>.<tier>.safetensors
+                               vectors); a ladder's tiers (and an auto race's candidates) are fits.<gen>/<key>.<tier>.safetensors
 DIR/states/<enc>.safetensors   one per encoded state: part<i>.pool (F32), part<i>.tokens (BF16 [t, 512]), for keywords tiers
                                sparse.idx (U32), sparse.val (F32), shape.v (F32) for shape and blend, memo.key (U32) for memo,
                                and a rules input as metadata; a ladder also mean<i>.pool and stat<i>.pool (`probe`, `lite`)
@@ -828,6 +830,11 @@ DIR/rules_llm.jsonl            the rules understudent's LLM request/response cac
 ```
 Encodings are stored so refits never re-encode; unreferenced ones are deleted on save. A snapshot refuses an encoder
 with a different fingerprint (checkpoint revision, precision).
+
+A save is crash-safe. Its fits go to a new `fits.<gen>` directory, encodings are written once each (a temporary file, then
+a rename), and `snapshot.json`, which names the fits directory, is replaced last by a rename. Only then are the previous
+fits directory and unreferenced encodings deleted, so a crash at any point leaves the previous snapshot or the new one.
+Version 1 snapshots (fits in `DIR/fits/`, no `fits` field) still load, and the next save writes version 2.
 
 ### Seeding and judging
 
