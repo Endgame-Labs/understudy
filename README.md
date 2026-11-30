@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/art/understudy.dark.gif">
+    <img width="216" alt="A little theatre stage: a figure stands in a pool of light between tied-back curtains, raises its arms, and bows." src="docs/art/understudy.light.gif">
+  </picture>
+</p>
+
 # understudy
 
 Understudy is a drop-in, CPU-only proxy for System One models such as Jev, Rune, and Clef (the "lead" models).
