@@ -5,7 +5,8 @@ it works ([how-it-works](docs/how-it-works.md), [graduation](docs/graduation.md)
 [understudents](docs/understudents/README.md), [api](docs/api.md), [examples](docs/examples.md),
 [benchmarks](docs/benchmarks.md), and [security](docs/security.md)), and [SPEC.md](SPEC.md) for the precise reference
 (statistics, wire types, files, CLI, and snapshot format). Contribution steps are in [CONTRIBUTING.md](CONTRIBUTING.md);
-vulnerability reports follow [SECURITY.md](SECURITY.md).
+vulnerability reports follow [SECURITY.md](SECURITY.md). Changes are recorded in [CHANGELOG.md](CHANGELOG.md), and releases
+follow [RELEASING.md](RELEASING.md).
 
 ## Build and test
 
@@ -53,6 +54,14 @@ Keep both test suites green.
 - data-private/ is gitignored and holds nothing that ships. Keep third-party datasets out of git unless their license allows
   redistribution; benchmarks report only the synthetic sets in `data/`.
 - Committed runs/ are history: leave existing run outputs unchanged, and keep run artifacts text-free.
+
+## Releases
+
+- Versions follow SemVer, with tags `vX.Y.Z`. Before 1.0, a patch release is fixes only and a minor release adds features.
+- Every user-visible change adds a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) in the same commit, with its
+  issue number, for example `(#16)`.
+- Cut a release with the steps in [RELEASING.md](RELEASING.md). Never delete or move a published tag; ship a fix as the next
+  patch release.
 
 ## Work conventions
 

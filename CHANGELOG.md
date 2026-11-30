@@ -2,6 +2,14 @@
 
 All notable changes to Understudy are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+The release steps are in [RELEASING.md](RELEASING.md).
+
+## [Unreleased]
+
+### Added
+
+- A release process: `RELEASING.md` with the release steps, an `[Unreleased]` changelog section that each change adds to,
+  and `scripts/set-version`, which sets the version in `Cargo.toml`, `Cargo.lock`, and the pinned install commands.
 
 ## [0.1.0-preview.2] - 2026-11-02
 
@@ -40,5 +48,6 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.0-preview.2...HEAD
 [0.1.0-preview.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.2
 [0.1.0-preview.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.1

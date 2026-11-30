@@ -204,6 +204,8 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/bench
 | [AGENTS.md](AGENTS.md) | repository conventions for coding agents |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and sending a pull request |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability privately |
+| [CHANGELOG.md](CHANGELOG.md) | changes in each release |
+| [RELEASING.md](RELEASING.md) | versioning and the release steps |
 | [TODO.md](TODO.md) | pending benchmarks, planned model designs, preview-release checklist, post-release work |
 | [bench/](bench/) | `understudy-bench`, the Go harness for dataset synthesis, lead collection, replay, and reporting |
 

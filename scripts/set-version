@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Set the release version everywhere it is written: Cargo.toml, Cargo.lock, and the pinned install commands in
+# README.md and docs/install.md. Usage: scripts/set-version 0.1.1
+set -euo pipefail
+new="${1:?usage: scripts/set-version X.Y.Z}"
+if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+  echo "not a SemVer version: $new" >&2
+  exit 1
+fi
+cd "$(dirname "$0")/.."
+old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+if [ "$old" = "$new" ]; then
+  echo "already at $new"
+  exit 0
+fi
+# Debian package versions use `.` where SemVer uses `-` in the asset name (0.1.0-preview.2 -> 0.1.0.preview.2).
+old_deb=${old//-/.}
+new_deb=${new//-/.}
+sed -i.bak "0,/^version = \"$old\"/s//version = \"$new\"/" Cargo.toml && rm Cargo.toml.bak
+cargo update -p understudy --offline >/dev/null 2>&1 || cargo update -p understudy >/dev/null
+for f in README.md docs/install.md; do
+  sed -i.bak -e "s/v$old/v$new/g" -e "s/understudy_${old_deb}_/understudy_${new_deb}_/g" -e "s/understudy $old/understudy $new/g" "$f"
+  rm "$f.bak"
+done
+echo "version $old -> $new"
+grep -rn --exclude-dir={target,.git,runs,data,vendor} -F "$old" . | grep -v '^./CHANGELOG.md' || true
