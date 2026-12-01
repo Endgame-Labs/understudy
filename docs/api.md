@@ -62,7 +62,8 @@ with `no EmbeddingGemma 2 model found ... run `understudy model fetch`` if it is
 `--understudent auto`, which never fails for a missing model: it races the model-free designs (keywords, shape, checklist, memo;
 and rules when a rules LLM is configured) while it downloads the model in the background (checksum-verified, one log line when
 it starts and one when it finishes, a warning and carry on if it fails), then adds the encoder designs to the race.
-`--no-model-download` turns the download off. To fetch it yourself ahead of time:
+`--no-model-download` turns the download off. When every `--candidates` design is model-free, `auto` never loads or fetches
+the model. To fetch it yourself ahead of time:
 
 ```bash
 understudy model fetch                 # ~1.5 GB into the Hugging Face cache, SHA-256 verified, no token needed

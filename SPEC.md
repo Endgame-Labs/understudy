@@ -714,7 +714,9 @@ background (`modelfetch`, checksum-verified; one log line when it starts and one
 the fetch; a failure is a warning), and then adds lite, probe, and deep to every namespace's race at its next job (`Proxy::
 add_encoder_tiers`: the new candidates start unfitted and the existing fits, examples, and serving candidate are kept). A snapshot
 that was saved with the encoder needs it to load: the namespace waits for a fetch in progress and otherwise reports an error that
-names `understudy model fetch`. `--candidates` still names the race (those that need the encoder join late).
+names `understudy model fetch`. `--candidates` still names the race (those that need the encoder join late). When every
+candidate is model-free (for example `--candidates keywords,shape,checklist,memo`), the model is never loaded or fetched and
+the snapshot records no encoder; only a saved snapshot that was made with the encoder loads it.
 
 **Upstreams.** A request is routed by its `model`. The routes are the leads of the lead config file (each with a `route`, else
 its `model`, as the pattern: exact, or a prefix ending in `*`), plus `--route MODEL=URL` (System One) and

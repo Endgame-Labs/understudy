@@ -31,6 +31,9 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - `--tenant-header`: at startup, a tenant's snapshot is restored only when `--tenant-header` is set, and one without a
   tenant only when `--require-tenant` is not. Before, restarting without the flag restored tenant snapshots that no request
   could match, and they held `--max-namespaces` slots. (#49)
+- `serve --understudent auto` with only model-free `--candidates` (any of `keywords`, `shape`, `checklist`, `memo`, and
+  `rules`) no longer loads or downloads EmbeddingGemma 2 on the first learned request, and its snapshots record no encoder,
+  so they reload on a host without the checkpoint. (#48)
 
 ### Security
 

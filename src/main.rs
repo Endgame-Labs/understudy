@@ -649,15 +649,19 @@ fn auto_config(args: understudy::serve::ServeArgs, opts: UnderstudentOpts, lazy:
     let mut base = opts.clone();
     base.candidates = Some(free);
     let audit = opts.settings().audit_rate;
+    // every candidate model-free: the model is never loaded or fetched (only a saved snapshot that needs it loads it)
+    let wants_model = !later.is_empty();
     let (lz, b, f, c) = (lazy.clone(), base, full, chk.clone());
     let factory: understudy::serve::ProxyFactory = Arc::new(move |dir, lead| {
-        lz.start();
+        if wants_model {
+            lz.start();
+        }
         if let Some(d) = dir.filter(|d| snapshot::exists(d)) {
             let meta = snapshot::read_meta(d)?;
             let enc: Arc<dyn Encoder> = if meta["encoder"] == NoEncoder.fingerprint() { Arc::new(NoEncoder) } else { lz.wait()? };
             return load_for_serve(d, enc, lead, &c);
         }
-        let (enc, o): (Arc<dyn Encoder>, &UnderstudentOpts) = match lz.ready() {
+        let (enc, o): (Arc<dyn Encoder>, &UnderstudentOpts) = match lz.ready().filter(|_| wants_model) {
             Some(e) => (e, &f),
             None => (Arc::new(NoEncoder), &b),
         };
@@ -668,6 +672,9 @@ fn auto_config(args: understudy::serve::ServeArgs, opts: UnderstudentOpts, lazy:
         Ok(p)
     });
     let mut cfg = args.config(audit, factory)?;
+    if !wants_model {
+        return Ok(cfg);
+    }
     let lz = lazy.clone();
     cfg.upgrade = Some(Arc::new(move |p: &mut Proxy| match lz.ready() {
         Some(e) if p.settings.fit.understudent == UnderstudentKind::Auto => p.add_encoder_tiers(e, &later),
@@ -963,5 +970,48 @@ mod tests {
         assert!(!grad.is_empty());
         let ns = srv.status()["namespaces"][0].clone();
         assert!(ns["error"].is_null(), "{ns}");
+    }
+
+    #[test]
+    fn model_free_candidates_never_load_or_fetch_the_model_and_save_a_model_free_snapshot() {
+        let empty = std::env::temp_dir().join(format!("understudy-empty-leads-free-{}.toml", std::process::id()));
+        std::fs::write(&empty, "").unwrap();
+        unsafe { std::env::set_var("UNDERSTUDY_LEADS", &empty) };
+        let up = lead();
+        let url = format!("http://{}/v1/systemone", up.addr);
+        let snaps = std::env::temp_dir().join(format!("understudy-free-snaps-{}-{:?}", std::process::id(), std::time::Instant::now()));
+        let snaps_arg = snaps.display().to_string();
+        let Cli { cmd: Cmd::Serve { args, opts } } = Cli::try_parse_from([
+            "understudy", "serve", "--no-default-routes", "--lead-url", &url, "--mode", "shadow", "--no-capture", "--snapshot-dir", &snaps_arg,
+            "--bind", "127.0.0.1:0", "--understudent", "auto", "--candidates", "keywords,shape,checklist,memo",
+        ])
+        .ok()
+        .unwrap() else { panic!("serve") };
+        // a model that is on disk: before the fix, the first request loaded it and the snapshot recorded it
+        let (loads, fetches) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let (l, f) = (loads.clone(), fetches.clone());
+        let lazy = LazyEncoder::with(
+            true,
+            Box::new(move || {
+                l.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(Fake { hidden: 16 }) as Arc<dyn Encoder>)
+            }),
+            Box::new(move || {
+                f.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        let srv = understudy::serve::start(auto_config(args, opts, lazy).unwrap()).unwrap();
+        teach(&srv, 120, 3);
+        let (tiers, n, _, _) = look(&srv);
+        assert_eq!(tiers, vec![UnderstudentKind::Keywords, UnderstudentKind::Shape, UnderstudentKind::Checklist, UnderstudentKind::Memo]);
+        assert!(n >= 100, "{n}");
+        srv.stop();
+        assert_eq!((loads.load(Ordering::SeqCst), fetches.load(Ordering::SeqCst)), (0, 0), "model-free candidates never load or fetch the model");
+        let ns: Vec<_> = std::fs::read_dir(&snaps).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+        assert_eq!(ns.len(), 1, "{ns:?}");
+        let meta = snapshot::read_meta(&ns[0]).unwrap();
+        assert_eq!(meta["encoder"], NoEncoder.fingerprint(), "the snapshot is model-free");
+        std::fs::remove_dir_all(&snaps).unwrap();
     }
 }
