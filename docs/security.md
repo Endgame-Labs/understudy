@@ -24,7 +24,7 @@ as the traffic itself. Understudy makes no attempt to redact states.
 
 | file | what it holds | when it is written |
 |---|---|---|
-| the **capture log** (`understudy-capture.jsonl`; `--capture FILE`) | one JSON line per request: sizes, timings, a hash of the state, the lead's and the understudent's answers per question. With `--capture-bodies` it also holds the full request and response bodies, states included | **by default**; `--no-capture` turns it off |
+| the **capture log** (`understudy-capture.jsonl`; `--capture FILE`) | one JSON line per request: sizes, timings, a hash of the state, the lead's and the understudent's answers per question. With `--capture-bodies` it also holds the full request and response bodies, states included | **by default**; `--no-capture` turns it off. It grows with traffic: `--capture-max-mib` and `--capture-keep` bound it, or an external rotation followed by `SIGHUP` ([rotation](api.md#rotation)) |
 | a **snapshot** per namespace (`understudy-snapshots/`; `--snapshot-dir DIR`) | per question, up to 2,000 recent examples, the lead's answers, the fitted models, and the audit window, so a restart does not forget what was learned. What each example keeps of its state depends on the designs (below) | **by default**; `--no-snapshots` turns it off |
 | the **rules cache** (`rules_llm.jsonl` in the snapshot, or `--rules-cache`) | every request and response of the `rules` design's chat model, which include labeled example states | only when `rules` is in use |
 | the **embedding model** (EmbeddingGemma 2, about 1.5 GB, in the Hugging Face cache: `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`) | the public checkpoint, no request data | when `auto` (the `serve` default) has a successful lead answer to learn from and the model is not on disk; `--no-model-download` turns it off. A failed download removes the directories it created |
@@ -56,7 +56,9 @@ creates no file or directory and makes no request to the model hub. A model alre
 Understudy creates these files readable by the service user only, whatever the umask: directories `0700` (the snapshot
 directory, each namespace's directory, and its `states` and `fits` directories) and files `0600` (the capture log,
 `snapshot.json`, the fit and encoding files, the rules cache, and the `--encode-cache` entries). An existing capture log or
-snapshot directory is tightened to the same modes when it is opened or saved. A directory above the snapshot directory
+snapshot directory is tightened to the same modes when it is opened or saved. Rotated capture segments
+(`--capture-max-mib`) keep `0600`, and a capture log reopened on `SIGHUP` after an external rotation is created `0600`
+([rotation](api.md#rotation)). A directory above the snapshot directory
 that already exists keeps its mode. Delete a snapshot when you retire a question, and do not commit capture logs or
 snapshots: a snapshot is a copy of your traffic.
 

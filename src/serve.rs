@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{BufWriter, Read, Write};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -130,6 +130,13 @@ pub struct ServeArgs {
     /// Put the full request and response bodies in the capture log (for building replay datasets).
     #[arg(long)]
     pub capture_bodies: bool,
+    /// Rotate the capture log before a record would take it past this many MiB: FILE becomes FILE.1 (FILE.1 becomes
+    /// FILE.2, and so on) and a new FILE starts. A record is never split. Off by default.
+    #[arg(long, value_name = "MIB")]
+    pub capture_max_mib: Option<u64>,
+    /// Rotated capture segments kept (FILE.1 to FILE.K) with --capture-max-mib; older ones are removed. 0 keeps none.
+    #[arg(long, value_name = "K", default_value_t = 5, requires = "capture_max_mib")]
+    pub capture_keep: usize,
     /// Most concurrent client connections (one thread each); further ones get a 503.
     #[arg(long, default_value_t = 512)]
     pub max_conns: usize,
@@ -250,6 +257,10 @@ pub struct ServeConfig {
     pub snapshot_dir: Option<PathBuf>,
     pub capture: Option<PathBuf>,
     pub capture_bodies: bool,
+    /// Rotate the capture log before a record would take it past this many bytes (`--capture-max-mib`); None never rotates.
+    pub capture_max_bytes: Option<u64>,
+    /// Rotated capture segments kept (`--capture-keep`).
+    pub capture_keep: usize,
     pub max_conns: usize,
     pub queue: usize,
     pub timeout: Duration,
@@ -305,6 +316,8 @@ impl ServeConfig {
             snapshot_dir: None,
             capture: None,
             capture_bodies: false,
+            capture_max_bytes: None,
+            capture_keep: 5,
             max_conns: 512,
             queue: 1024,
             timeout: Duration::from_secs(120),
@@ -418,6 +431,11 @@ impl ServeArgs {
         c.snapshot_dir = if self.no_snapshots { None } else { self.snapshot_dir.clone() };
         c.capture = (!self.no_capture).then(|| self.capture.clone());
         c.capture_bodies = self.capture_bodies;
+        if self.capture_max_mib == Some(0) {
+            bail!("--capture-max-mib must be at least 1");
+        }
+        c.capture_max_bytes = self.capture_max_mib.map(|m| m << 20);
+        c.capture_keep = self.capture_keep;
         c.max_conns = self.max_conns.max(1);
         c.queue = self.queue.max(1);
         c.timeout = Duration::from_secs(self.timeout_secs);
@@ -679,7 +697,7 @@ struct Shared {
     agent: ureq::Agent,
     nss: Mutex<HashMap<String, Arc<Namespace>>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    log: Option<Mutex<BufWriter<std::fs::File>>>,
+    log: Option<crate::capture::CaptureLog>,
     stats: Stats,
     audits_inflight: AtomicUsize,
     /// `race`: lead calls started and not yet finished.
@@ -721,8 +739,7 @@ impl Shared {
         let Some(log) = &self.log else { return };
         let mut line = serde_json::to_vec(&Value::Object(entry)).unwrap_or_default();
         line.push(b'\n');
-        let mut w = log.lock().unwrap_or_else(|e| e.into_inner());
-        if w.write_all(&line).and_then(|_| w.flush()).is_err() {
+        if log.write_line(&line).is_err() {
             eprintln!("understudy: capture log write failed");
         }
     }
@@ -2264,7 +2281,7 @@ pub struct Server {
 
 pub fn start(cfg: ServeConfig) -> Result<Server> {
     let log = match &cfg.capture {
-        Some(p) => Some(Mutex::new(BufWriter::new(crate::private::append(p).with_context(|| p.display().to_string())?))),
+        Some(p) => Some(crate::capture::CaptureLog::open(p, cfg.capture_max_bytes, cfg.capture_keep).with_context(|| p.display().to_string())?),
         None => None,
     };
     let agent = ureq::AgentBuilder::new()
@@ -2340,6 +2357,18 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
 }
 
 impl Server {
+    /// Reload what can change without a restart; `run` calls it on `SIGHUP`. Each action reports its own failure on
+    /// stderr and keeps its previous state, so one failure neither stops the others nor the server. Today: reopen the
+    /// capture log at its path (for an external tool that renamed it, such as logrotate).
+    pub fn reload(&self) {
+        if let Some(log) = &self.shared.log {
+            match log.reopen() {
+                Ok(()) => eprintln!("understudy serve: reopened the capture log {}", log.path().display()),
+                Err(e) => eprintln!("understudy serve: reopening the capture log {}: {e}; still writing to the open file", log.path().display()),
+            }
+        }
+    }
+
     /// Counters and namespaces, as `GET /status` returns them.
     pub fn status(&self) -> Value {
         status_json(&self.shared)
@@ -2421,11 +2450,12 @@ impl Drop for Server {
 }
 
 /// Serve until SIGTERM or SIGINT, then shut down cleanly: stop accepting, drain race lead calls and audits, finish the
-/// queued learning, and save every namespace's snapshot. A second signal during that shutdown exits at once (130).
+/// queued learning, and save every namespace's snapshot. A second SIGTERM or SIGINT during that shutdown exits at once
+/// (130). SIGHUP runs [`Server::reload`] and keeps serving (during the shutdown it is ignored).
 pub fn run(cfg: ServeConfig) -> Result<()> {
-    use signal_hook::consts::{SIGINT, SIGTERM};
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     // registered before the listener exists, so a signal that arrives during startup is not lost
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT]).context("installing the SIGTERM and SIGINT handlers")?;
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).context("installing the SIGTERM, SIGINT, and SIGHUP handlers")?;
     let (mode, keyed) = (cfg.mode, cfg.listener_key.is_some());
     let routes: Vec<String> = cfg.routes.iter().map(|r| format!("{} -> {}{}{}", r.pattern, r.url, if r.chat.is_some() { " (chat)" } else if r.clef.is_some() { " (clef)" } else { "" }, if r.bearer.is_some() { " (bearer)" } else { "" })).collect();
     let srv = start(cfg)?;
@@ -2436,11 +2466,18 @@ pub fn run(cfg: ServeConfig) -> Result<()> {
     if !srv.addr.ip().is_loopback() && !keyed {
         eprintln!("understudy serve: warning: listening on {} with no listener key: anything that can reach it can send requests through it; set --require-key-env", srv.addr);
     }
-    let Some(sig) = signals.forever().next() else { bail!("the signal handler stopped") };
+    let Some(sig) = signals.forever().find(|&s| {
+        if s == SIGHUP {
+            srv.reload();
+        }
+        s != SIGHUP
+    }) else {
+        bail!("the signal handler stopped")
+    };
     eprintln!("understudy serve: {}: shutting down (saving snapshots); send it again to exit at once", if sig == SIGINT { "SIGINT" } else { "SIGTERM" });
     let handle = signals.handle();
     let again = std::thread::spawn(move || {
-        if signals.forever().next().is_some() {
+        if signals.forever().any(|s| s != SIGHUP) {
             eprintln!("understudy serve: second signal: exiting without finishing the shutdown");
             std::process::exit(130);
         }

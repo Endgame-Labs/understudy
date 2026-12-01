@@ -2,6 +2,7 @@
 //! `cargo test --release --test it serve::`.
 
 mod auto;
+mod capture;
 mod chat;
 mod clef;
 mod demo;

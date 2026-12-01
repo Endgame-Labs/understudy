@@ -300,3 +300,70 @@ fn deep_options_are_held_while_only_the_model_free_designs_race() {
     assert!(wait_exit(&mut p.child, Duration::from_secs(30)).is_some_and(|s| s.success()), "{}", p.stderr.lock().unwrap());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// The non-empty lines of a file (none when it does not exist).
+fn file_lines(p: &Path) -> Vec<String> {
+    std::fs::read_to_string(p).map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
+/// Wait until `p` holds `n` lines.
+fn wait_lines(p: &Path, n: usize, proc: &Proc) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while file_lines(p).len() < n {
+        assert!(Instant::now() < end, "{} never reached {n} lines: {}", p.display(), proc.stderr.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn sighup_reopens_the_capture_log_after_an_external_rename() {
+    let up = lead();
+    let dir = tmp("sighup");
+    let url = format!("http://{}/v1/systemone", up.addr);
+    let mut p = spawn(&dir, &["--lead-url", &url, "--mode", "forward", "--capture", "capture.jsonl", "--no-snapshots"]);
+    let (log, old) = (dir.join("capture.jsonl"), dir.join("capture.jsonl.1"));
+    for i in 0..5 {
+        assert_eq!(post(p.addr, &format!("before {i}")), 200);
+    }
+    wait_lines(&log, 5, &p);
+    // logrotate's default: rename, then HUP. Until the HUP the process still writes to the renamed file.
+    std::fs::rename(&log, &old).unwrap();
+    assert_eq!(post(p.addr, "between"), 200);
+    wait_lines(&old, 6, &p);
+    signal(&p.child, "HUP");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !p.stderr.lock().unwrap().contains("reopened the capture log") {
+        assert!(Instant::now() < end, "no reopen: {}", p.stderr.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for i in 0..3 {
+        assert_eq!(post(p.addr, &format!("after {i}")), 200);
+    }
+    wait_lines(&log, 3, &p);
+    assert_eq!(file_lines(&old).len(), 6, "nothing more goes to the renamed file");
+    for l in file_lines(&log).iter().chain(&file_lines(&old)) {
+        assert!(serde_json::from_str::<Value>(l).unwrap().is_object(), "{l}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // the process keeps serving after the HUP, and SIGTERM still shuts it down cleanly
+    assert_eq!(status(p.addr)["requests"], json!(9));
+    signal(&p.child, "TERM");
+    let st = wait_exit(&mut p.child, Duration::from_secs(30)).unwrap_or_else(|| panic!("serve did not exit: {}", p.stderr.lock().unwrap()));
+    assert!(st.success(), "{st:?}: {}", p.stderr.lock().unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn capture_rotation_flags_are_checked() {
+    let cwd = tmp("capflags");
+    let url = "http://127.0.0.1:9/v1/systemone";
+    let (st, err) = serve_refuses(&cwd, &["--lead-url", url, "--capture-max-mib", "0"]);
+    assert!(!st.success() && err.contains("--capture-max-mib must be at least 1"), "{err}");
+    let (st, err) = serve_refuses(&cwd, &["--lead-url", url, "--capture-keep", "3"]);
+    assert!(!st.success() && err.contains("--capture-max-mib"), "{err}");
+    std::fs::remove_dir_all(&cwd).unwrap();
+}

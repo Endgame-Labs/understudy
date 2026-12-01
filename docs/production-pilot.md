@@ -76,6 +76,19 @@ Leave `--capture-bodies` off when the states can be retrieved from the caller's 
 the pilot, only in the private directory, and delete the log when the evaluation set is built
 ([What it writes to disk](security.md#what-it-writes-to-disk)).
 
+### Log size
+
+The log grows by about 1 KiB per request without bodies, so a pilot of tens of millions of calls needs a bound. Size the
+bound to hold the whole evaluation window: the scoring script reads every segment it is given. `--capture-max-mib 1024
+--capture-keep 30` keeps up to 31 GiB in `capture.jsonl` and `capture.jsonl.1` to `capture.jsonl.30`, and drops the
+oldest segment at each rotation. Alternatively, rotate with logrotate (rename, then `SIGHUP`) to compress and archive
+segments ([rotation](api.md#rotation)). Either way, records are never split or lost at a rollover. The scoring script
+below reads one file; give it every segment, in any order:
+
+```bash
+python3 pilot_eval.py <(cat capture.jsonl.* capture.jsonl) labels.jsonl urgent
+```
+
 ### Representative traffic
 
 Send the route's real traffic, from every caller of the route, not a curated subset. If only a share can go through the

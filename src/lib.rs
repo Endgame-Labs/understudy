@@ -4,6 +4,7 @@
 //! states (mean+max pooling over layers, learned attention pooling, pair features). See SPEC.md.
 
 pub mod abstain;
+pub mod capture;
 pub mod chat;
 pub mod clef;
 pub mod config;

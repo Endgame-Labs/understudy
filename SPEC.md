@@ -704,7 +704,7 @@ it learns from every forward and keeps auditing after graduation. Its state is a
 ### `understudy serve`: the drop-in HTTP proxy (`src/serve.rs`)
 
 `understudy serve [--bind 127.0.0.1:8787] [--mode forward|shadow|serve|race] [--snapshot-dir DIR | --no-snapshots]
-[--capture FILE | --no-capture] [--capture-bodies] [--lead-url URL] [--no-model-download] [route flags] [understudent flags as judge]`
+[--capture FILE | --no-capture] [--capture-bodies] [--capture-max-mib N [--capture-keep K]] [--lead-url URL] [--no-model-download] [route flags] [understudent flags as judge]`
 is a `POST /v1/systemone` server (alias `POST /systemone`; also `GET /healthz` and `GET /status`) that a System One caller
 points at with only a base-URL change, and a `POST /v1/decisions` server (alias `POST /decisions`) for the callers of an
 OpenAI Decisions route. Its decisions are non-streaming JSON; any other path gets a 404 ("Understudy handles only
@@ -861,7 +861,8 @@ An `auto` question's first refit after the encoder designs join still encodes it
 `SIGTERM` and `SIGINT` start a shutdown (exit status 0 when it completes; a second signal exits at once with 130). Shutdown
 stops accepting, then waits (up to 30 s) for outstanding race lead calls and audits, so a late lead answer is still
 recorded as an audit and a training example; anything still running after that is logged as abandoned. The queued learning
-jobs are then processed and every namespace is saved.
+jobs are then processed and every namespace is saved. `SIGHUP` calls `Server::reload` and keeps serving: it reopens the
+capture log at its path (a reopen that fails keeps the open file and says so on stderr); during a shutdown it is ignored.
 
 **Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration,
 plus, with `--tenant-header NAME`, a 16-hex hash of the request's value of that header (requests without it share the
@@ -905,7 +906,13 @@ forwarded as is, never learned, and any request containing one is forwarded whol
 `understudent` (`label`, `probs`, `eligible`, `novel`, `demoted`, `would_answer_local`, `mode`, `readout`), `agree`, and the
 learner's `learner_state` and `examples`. `--capture-bodies` adds the full parsed `request` and `response` (off by default;
 use it to build replay datasets, and mind what the states contain; a Decisions route logs the request and response as sent
-and received).
+and received). The log is opened for appending (`0600`, `src/private.rs`) and each record is written and flushed whole under
+one lock (`src/capture.rs`). `--capture-max-mib N` (off by default; 0 is an error) rotates before a record would take the
+active file past N MiB: segments `FILE.n` with n over `--capture-keep K` (default 5; it requires `--capture-max-mib`) are
+removed, `FILE.(K-1)` .. `FILE.1` are renamed one up, `FILE` becomes `FILE.1` (with K = 0 it is removed), and a new `FILE` is
+created `0600`. A record over the limit goes whole into a segment of its own. A failed rotation is reported on stderr and
+the record goes to the current file. `SIGHUP` reopens `FILE` (for an external rename-then-HUP rotation); records written
+before it go to the file that was open.
 
 In `race` mode each request line adds `race_id`, `local_ms` (the local computation's time, null when the lead answered
 before it finished) and `lead_ms` (the lead call's time; null on a local line, whose lead call is on the audit line).

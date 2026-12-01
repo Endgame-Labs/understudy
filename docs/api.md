@@ -554,6 +554,8 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--no-model-download` | off | never fetch the embedding model in the background (`auto` then keeps to the model-free designs until `understudy model fetch`) |
 | `--capture FILE` / `--no-capture` | `understudy-capture.jsonl` | the capture log |
 | `--capture-bodies` | off | put full request and response bodies in the log (mind what states contain) |
+| `--capture-max-mib N` | off | rotate the capture log before a record would take it past N MiB ([capture log](#capture-log)) |
+| `--capture-keep K` | 5 | with `--capture-max-mib`, rotated segments kept (`FILE.1` to `FILE.K`); 0 keeps none |
 | `--tiers`, `--candidates`, `--target`, `--minority`, `--audit-rate`, `--min-examples`, ... | as `understudy judge` | the learning configuration ([graduation](graduation.md)) |
 | `--audit-rate` | 0.1 | share of local answers also audited by the lead |
 | `--max-audits` | 4 | concurrent background audit calls (extra ones are skipped) |
@@ -561,7 +563,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--prefer-fast EPS` | off | `--understudent auto`: serve the cheapest graduating candidate (by a deterministic cost model) whose coverage is within EPS of the best ([auto](understudents/auto.md#prefer-fast)) |
 | `--local-wait-ms` | 5 | how long a request waits for a busy namespace before it is forwarded |
 | `--queue` | 1024 | learning queue per namespace; when full jobs are dropped and counted |
-| `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`) |
+| `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`; `SIGHUP` reopens the capture log instead) |
 | `--timeout-secs` | 120 | upstream request timeout |
 | `--max-conns` | 512 | concurrent connections (a thread each); more get a 503 |
 | `--max-body-mib` | 64 | largest request body |
@@ -666,6 +668,40 @@ agreement and coverage, and audit window from a saved snapshot, without loading 
 | `served` | on audits: the label that was served, the version of that question's fits when it served (`fit_version`), and whether the audit was counted (`stale` when that question refit, or the encoder designs joined, before the lead answered; a refit of another question does not make it stale) |
 | `group` | present when `x-understudy-group` was sent |
 | `request`, `response` | the parsed bodies, only with `--capture-bodies` (a Decisions request and response as sent and received) |
+
+### Rotation
+
+The capture log grows by one record per request and per audit: at 1 KiB per record, a million calls add about 1 GiB
+(much more with `--capture-bodies`). Two ways bound it, and each keeps every record whole and every file `0600`.
+
+- **Built in.** `--capture-max-mib N` rotates before a record would take the active file past N MiB: `FILE.(K-1)`
+  becomes `FILE.K`, ..., `FILE` becomes `FILE.1`, and a new `FILE` starts. `--capture-keep K` (default 5) bounds the
+  rotated segments; at each rotation `FILE.K` is overwritten and any `FILE.n` with n over K is removed, so at most
+  N x (K + 1) MiB is on disk. A record is never split: a single record larger than N MiB goes whole into a segment of its
+  own. Rotation happens under the lock that writes each record, so no record is lost while requests are being served.
+- **External, with `SIGHUP`.** `SIGHUP` makes `serve` close the capture log and open its path again (creating it `0600`),
+  and keep serving. Until the signal, records go to the file it has open, renamed or not, so a rename-then-HUP rotation
+  (logrotate's default) loses nothing. `copytruncate` is not needed and can lose the records written between the copy and
+  the truncation.
+
+```
+# /etc/logrotate.d/understudy
+/var/lib/understudy/understudy-capture.jsonl {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 understudy understudy
+    postrotate
+        systemctl kill -s HUP understudy.service
+    endscript
+}
+```
+
+Use one or the other for a given file: built-in rotation numbers its segments `FILE.1`, `FILE.2`, and so on, the names
+logrotate also uses. A rotated segment's records are in the order they were written; `ts` orders them.
 
 ## Limits
 

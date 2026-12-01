@@ -20,6 +20,10 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - Provider verification notes for the Decisions adapter. Fireworks' `/inference/v1/decisions` (model
   `accounts/fireworks/models/rune`) was verified live on 2026-12-01: the same response shape as OpenAI's, for text input in
   user messages; it refuses `developer` messages and `input_json` parts with a 422. (#54)
+- Capture log rotation: `--capture-max-mib N` rotates the log before a record would take it past N MiB (`FILE` becomes
+  `FILE.1`, and so on), and `--capture-keep K` (default 5) bounds the rotated segments. `SIGHUP` reopens the capture log at
+  its path, for logrotate's rename-then-HUP rotation. Records are never split or lost at a rollover, and every segment is
+  `0600`. (#42)
 
 ### Changed
 
