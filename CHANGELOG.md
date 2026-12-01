@@ -8,6 +8,8 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Fixed
 
+- The release workflow retries the download of its build tool (`dist`). A transient download failure stopped the
+  v0.1.0 release before it built anything, so v0.1.0 was tagged but never published.
 - `docs/security.md` and the README say that `serve` writes the capture log and snapshots by default, show
   `--no-capture --no-snapshots` for an in-memory trial, and list what a snapshot keeps per design: a state hash and
   features, and the state text only for `rules`. The page said both files were opt-in. (#12)

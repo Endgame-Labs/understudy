@@ -17,6 +17,9 @@ pr-run-mode = "plan"
 checksum = "sha256"
 # Archive format
 unix-archive = ".tar.xz"
+# release.yml is generated, then edited by hand: the plan job retries the dist download, which failed the v0.1.0 release.
+# `dist init` regenerates it and drops that edit; re-apply it after regenerating.
+allow-dirty = ["ci"]
 # Keep generated release actions pinned, including their exact version comments.
 [dist.github-action-commits]
 "actions/checkout" = "3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
