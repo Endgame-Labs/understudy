@@ -516,7 +516,7 @@ and coverage, and audit window from a saved snapshot, without loading the model.
 | `refits` | any refits this request triggered: question, seconds, `n`, `mode`, `cv_agreement`, `cv_coverage` |
 | `questions[]` | per question: `name`, `spec_hash`, `type`, `opaque`, `lead` (the lead's option), `understudent` (its `label`, `probs`, `eligible`, `novel`, `demoted`, `would_answer_local`, `mode`, `readout`), `agree`, `learner_state`, `examples` |
 | `kind: "audit"`, `race_id` | `race` mode, after a local answer: the lead's late response, with `lead_ms` and per question `served`, `lead`, and `agree` (the audit's agreement) |
-| `served` | on audits: the label that was served, the `fit_version`, and whether the audit was counted (`stale` across a refit) |
+| `served` | on audits: the label that was served, the version of that question's fits when it served (`fit_version`), and whether the audit was counted (`stale` when that question refit, or the encoder designs joined, before the lead answered; a refit of another question does not make it stale) |
 | `group` | present when `x-understudy-group` was sent |
 | `request`, `response` | the parsed bodies, only with `--capture-bodies` |
 

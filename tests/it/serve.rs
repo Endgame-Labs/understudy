@@ -2275,3 +2275,55 @@ fn a_listener_key_is_required_on_every_request_but_healthz_and_never_forwarded()
     assert_eq!(c.listener_key.as_deref(), Some("k1"));
     assert!(Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-key-env", "UNDERSTUDY_TEST_UNSET_KEY"]).a.config_with(&Config::default(), 0.1, factory()).is_err());
 }
+
+// ---- audits across refits of other questions (#28) -------------------------------------------------------------
+
+#[test]
+fn an_audit_is_kept_when_only_another_question_in_the_namespace_refits() {
+    let gate = Arc::new(AtomicBool::new(true));
+    let g = gate.clone();
+    let inner = oracle(true, Duration::ZERO);
+    let up = Fake::start(Arc::new(move |s: &Seen| {
+        if s.headers.iter().any(|(k, v)| k == "x-audit-gate" && v == "hold") {
+            while !g.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        inner(s)
+    }));
+    let dir = tmp("audit-other");
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.audit_rate = 1.0;
+    c.capture = Some(dir.join("cap.jsonl"));
+    let srv = start(c).unwrap();
+    teach(&srv, RUNE, 200, 6, &spec);
+    let other = || json!({"other": choice("Which colour?", &[("red", "warm"), ("blue", "cool")])});
+    let audits = || -> Vec<Value> { capture_lines(&dir.join("cap.jsonl")).into_iter().filter(|e| e["kind"] == "audit").collect() };
+    let n0 = audits().len();
+    let ag = agent();
+    // a local answer for the first question, whose audit waits at the gate
+    gate.store(false, Ordering::SeqCst);
+    let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "alpha error error beta error", spec()), &[("x-audit-gate", "hold")]);
+    assert_eq!(out.h("x-understudy"), Some("local"));
+    // meanwhile a second question in the same namespace learns until it refits (40 examples)
+    let v0 = ns_list(&srv)[0]["fit_version"].as_u64().unwrap();
+    let mut r = Xoshiro::new(9);
+    for _ in 0..90 {
+        let e = r.uniform() < 0.5;
+        let st = state_text(&mut r, e);
+        assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, other()), &[]).status, 200);
+    }
+    let t = Instant::now();
+    while (ns_list(&srv)[0]["fit_version"].as_u64().unwrap() == v0 || ns_list(&srv)[0]["pending"] != 0) && t.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ns_list(&srv)[0]["fit_version"].as_u64().unwrap() > v0, "the other question refit");
+    gate.store(true, Ordering::SeqCst);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let held: Vec<Value> = audits().into_iter().skip(n0).filter(|e| e["questions"][0]["name"] == "decision").collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    let q = &held[0]["questions"][0];
+    assert_eq!(q["served"]["audit_counted"], true, "the audit still counts: {}", held[0]);
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}

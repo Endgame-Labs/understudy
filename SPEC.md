@@ -796,8 +796,9 @@ never truncated. Learning, audits, `usage`, and the capture log's `response` rea
 coding is relayed and logged as `not learned: the response's Content-Encoding ... can't be read`. The caller's end-to-end request headers (`Idempotency-Key`, `Accept`, correlation ids, ...) go upstream; only
 hop-by-hop ones, `Host`, and `Content-Length` do not. 204 carries no `Content-Length`; 304 keeps the upstream's. Local
 probabilities are apportioned to sum to exactly 1 at four decimals. A background audit records the prediction that was
-served and the fit version that made it and agrees against those (`served` in the capture line; an audit across a refit is
-logged but not counted toward demotion). Post-response work that finds the helpers' queue full is dropped and counted
+served and the fit version that made it and agrees against those (`served` in the capture line; an audit across a refit of its own
+question, or across the encoder designs joining, is logged but not counted toward demotion; each question has its own fit
+version, so a refit of another question in the namespace leaves the audit counted). Post-response work that finds the helpers' queue full is dropped and counted
 (`post_dropped`), never run on the connection thread.
 
 **Identity.** A learner is `namespace + spec hash` (`Question::key`: type, instructions, criteria; criteria order does not

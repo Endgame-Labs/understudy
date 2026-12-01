@@ -538,6 +538,11 @@ struct NsCore {
     error: Mutex<Option<String>>,
     /// Refits completed (the version of the fits serving now); bumped under the proxy lock.
     fit_version: AtomicU64,
+    /// Upgrades that replaced every learner's candidates (the encoder designs joining); part of every learner's version.
+    upgrades: AtomicU64,
+    /// Refits per learner (by spec hash): with `upgrades`, the version of that learner's fits. An audit is stale only when
+    /// its own learner's version moved, not when another question in the namespace refit.
+    refits: Mutex<HashMap<String, u64>>,
     dir: Option<PathBuf>,
     proxy: Mutex<Option<Proxy>>,
     stash: Arc<Mutex<Map<String, Value>>>,
@@ -565,15 +570,23 @@ struct Job {
 /// learner says by the time the lead has answered.
 #[derive(Clone)]
 struct Served {
-    fit_version: u64,
     per: Vec<ServedQ>,
 }
 
 #[derive(Clone)]
 struct ServedQ {
     spec_hash: String,
+    /// The version of this learner's fits when it served (`NsCore::version`).
+    fit_version: u64,
     tier: Option<usize>,
     label: usize,
+}
+
+impl NsCore {
+    /// The version of one learner's fits: upgrades of the whole namespace plus that learner's own refits.
+    fn version(&self, spec_hash: &str) -> u64 {
+        self.upgrades.load(Relaxed) + self.refits.lock().unwrap_or_else(|e| e.into_inner()).get(spec_hash).copied().unwrap_or(0)
+    }
 }
 
 struct Shared {
@@ -724,6 +737,8 @@ impl Shared {
             identity: id,
             error: Mutex::new(None),
             fit_version: AtomicU64::new(0),
+            upgrades: AtomicU64::new(0),
+            refits: Mutex::new(HashMap::new()),
             dir,
             proxy: Mutex::new(None),
             stash: Arc::new(Mutex::new(Map::new())),
@@ -1541,7 +1556,6 @@ fn try_local(sh: &Arc<Shared>, route: &Route, model: &str, req: &Value, infos: &
         return None;
     };
     let p = guard.as_mut()?;
-    let fit_version = ns.core.fit_version.load(Relaxed);
     let mut sis: Vec<usize> = vec![];
     let mut at: Vec<usize> = vec![];
     for i in infos {
@@ -1570,7 +1584,8 @@ fn try_local(sh: &Arc<Shared>, route: &Route, model: &str, req: &Value, infos: &
     }))
     .ok()?;
     let out = at.iter().map(|&k| QPred { probs: preds[k].probs.clone(), eligible: preds[k].eligible, novel: preds[k].novel, demoted: preds[k].demoted, local: true, mode: preds[k].mode.clone(), readout: preds[k].readout.clone(), tier: preds[k].tier }).collect();
-    let served = Served { fit_version, per: sis.iter().enumerate().map(|(k, &si)| ServedQ { spec_hash: p.understudents[si].key.clone(), tier: preds[k].tier, label: label_of[k] }).collect() };
+    let per = sis.iter().enumerate().map(|(k, &si)| { let key = p.understudents[si].key.clone(); ServedQ { fit_version: ns.core.version(&key), spec_hash: key, tier: preds[k].tier, label: label_of[k] } }).collect();
+    let served = Served { per };
     Some((body, out, served))
 }
 
@@ -1776,6 +1791,7 @@ fn upgrade(sh: &Shared, core: &NsCore, p: &mut Proxy, dirty: &mut bool) {
         Ok(true) => {
             *dirty = true;
             core.fit_version.fetch_add(1, Relaxed);
+            core.upgrades.fetch_add(1, Relaxed);
             eprintln!("understudy: namespace {}: the encoder designs joined the race", core.key);
         }
         Ok(false) => {}
@@ -1825,19 +1841,19 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
     // an audit of a local answer: the served prediction against the lead's answer, at the fit that served it
     let mut served_audit: HashMap<usize, (usize, u64, Value)> = HashMap::new();
     if let Some(sv) = &served {
-        let now = core.fit_version.load(Relaxed);
         let target = p.settings.fit.target;
         for sq in &sv.per {
             let Some(si) = p.understudents.iter().position(|s| s.key == sq.spec_hash) else { continue };
             let Some(&(lab, _)) = lead_of.get(&si) else { continue };
-            let counted = if sv.fit_version != now {
+            // stale only when this learner's own fits changed: a refit of another question in the namespace leaves it
+            let counted = if sq.fit_version != core.version(&sq.spec_hash) {
                 json!("stale: the fit was replaced after serving")
             } else if let Some(t) = sq.tier {
                 json!(p.understudents[si].tiers[t].serving.audit(sq.label, lab, target))
             } else {
                 json!(false)
             };
-            served_audit.insert(si, (sq.label, sv.fit_version, counted));
+            served_audit.insert(si, (sq.label, sq.fit_version, counted));
         }
         // the audits above are the served ones; the proxy must not also audit the learner as it is now
         p.no_audit = true;
@@ -1862,6 +1878,13 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
                 }
                 if !o.refits.is_empty() {
                     core.fit_version.fetch_add(1, Relaxed);
+                    let mut rf = core.refits.lock().unwrap_or_else(|e| e.into_inner());
+                    for (n, _, _) in &o.refits {
+                        if let Some(s) = p.understudents.iter().find(|s| &s.name == n) {
+                            *rf.entry(s.key.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    drop(rf);
                     entry.insert("refits".into(), json!(o.refits.iter().map(|(n, secs, r)| json!({"question": n, "secs": secs, "n": r["n"], "mode": r["mode"], "cv_agreement": r["cv_agreement"], "cv_coverage": r["cv_coverage"]})).collect::<Vec<_>>()));
                     for (n, secs, rep) in &o.refits {
                         eprintln!("understudy: refit {n} in {secs:.2}s: n={} readout={} mode={} cv_coverage={}", rep["n"], rep["readout"], rep["mode"], rep["cv_coverage"]);
