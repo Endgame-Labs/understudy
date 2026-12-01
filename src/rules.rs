@@ -294,6 +294,14 @@ fn is_seen(r: &RuleRow, shown: &HashSet<&str>, groups: &HashSet<u64>) -> bool {
     shown.contains(r.hash) || r.group.is_some_and(|g| groups.contains(&g))
 }
 
+/// Per row, whether it is held out from a rule set's LLM (neither it nor a row of its group was shown): the rows on
+/// which the set's answers are out of sample.
+pub fn held_out(rows: &[RuleRow], set: &RuleSet) -> Vec<bool> {
+    let shown: HashSet<&str> = set.shown.iter().map(String::as_str).collect();
+    let sg = shown_groups(rows, &shown);
+    rows.iter().map(|r| !is_seen(r, &shown, &sg)).collect()
+}
+
 // ---------------------------------------------------------------- the LLM
 
 /// Something that completes a chat-completions request body, returning the first choice's message content.

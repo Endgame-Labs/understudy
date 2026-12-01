@@ -255,6 +255,9 @@ pub struct Fit {
     pub ref_dim: usize,
     pub nn_floor: f64,
     pub report: Value,
+    /// A graduated fit's out-of-sample verdict per training row (in the order of the rows it was fitted on), for the
+    /// labeled evaluation set (`--eval-labels`). Empty when not graduated; taken by the refit, never kept or saved.
+    pub oos: Vec<Oos>,
 }
 
 impl Fit {
@@ -422,6 +425,9 @@ pub fn fit_understudent(fz: &Featurizer, qtype: QType, k: usize, rows: &[Row], s
         best = (0.0, None, 0.0);
     }
     (f.mode, f.thr) = (best.1, best.2);
+    if let Some(m) = f.mode {
+        f.oos = p.iter().map(|x| oos_of(m, f.thr, None, Some(x))).collect();
+    }
     rep.insert("mode".into(), json!(f.mode.map(Mode::name)));
     rep.insert("threshold".into(), json!(f.thr));
     rep.insert("cv_coverage".into(), json!(best.0));
@@ -566,11 +572,13 @@ fn fit_certified(fz: &Featurizer, qtype: QType, k: usize, rows: &[Row], s: &FitS
         Graduation::Sequential => crate::stats::sequential_z(s.attempt, s.tiers.len()),
     };
     let sv = Serving { fit: Arc::new(f), ..Default::default() };
-    let eligible: Vec<(bool, bool, bool)> = split
+    let certified: Vec<(bool, Option<usize>)> = split
         .certify
         .par_iter()
-        .map(|&j| (sv.predict(fz, rows[j].enc, k).eligible, sv.fit.proba(fz, rows[j].enc, k).is_some_and(|p| argmax(&p) == rows[j].y), rows[j].y != maj))
+        .map(|&j| (sv.predict(fz, rows[j].enc, k).eligible, sv.fit.proba(fz, rows[j].enc, k).map(|p| argmax(&p))))
         .collect();
+    let eligible: Vec<(bool, bool, bool)> =
+        split.certify.iter().zip(&certified).map(|(&j, &(ok, pred))| (ok, pred == Some(rows[j].y), rows[j].y != maj)).collect();
     let mut cert = abstain::Tally::default();
     for &(ok, agree, minor) in &eligible {
         if ok {
@@ -593,6 +601,14 @@ fn fit_certified(fz: &Featurizer, qtype: QType, k: usize, rows: &[Row], s: &FitS
     if !passed {
         (f.mode, f.thr, f.class_thr) = (None, 0.0, None);
         return finish(f, rep, Some("the frozen policy's certificate on held-out rows is below the graduation bars"), cov, Some(agr));
+    }
+    // only the certify rows are out of sample: the train part fitted the model and the select part chose the thresholds
+    f.oos = vec![Oos::Unseen; rows.len()];
+    for (&j, &(ok, pred)) in split.certify.iter().zip(&certified) {
+        f.oos[j] = match (ok, pred) {
+            (true, Some(c)) => Oos::Answer(c),
+            _ => Oos::Forward,
+        };
     }
     finish(f, rep, None, cov, Some(agr))
 }
@@ -1196,6 +1212,44 @@ pub struct Audit {
     pub mode: Mode,
 }
 
+/// A fit's out-of-sample verdict on one of its training rows, at the mode and threshold it graduated with: what the
+/// question would have served for that row from a model that never trained on it (`Fit::oos`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Oos {
+    /// No out-of-sample prediction: the row trained the model that would answer it (a calibrated fit's train and select
+    /// parts, a rule set's shown rows).
+    Unseen,
+    /// The policy forwards the row to the lead.
+    Forward,
+    /// The policy answers the row locally with this class.
+    Answer(usize),
+}
+
+/// Whether probabilities `p` are answered locally at `mode` and threshold `thr` (`class_thr`: a calibrated fit's
+/// per-class thresholds), novelty aside: the eligibility test of `Serving::predict`.
+pub fn answers(mode: Mode, thr: f64, class_thr: Option<&[f64]>, p: &[f64]) -> bool {
+    match mode {
+        Mode::OneSided => p[1] < thr,
+        Mode::OneSidedYes => p[1] > thr,
+        Mode::Symmetric => {
+            let top = p.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            match class_thr {
+                Some(t) => top >= t[argmax(p)],
+                None => top >= thr,
+            }
+        }
+    }
+}
+
+/// The out-of-sample verdict of probabilities `p` under a graduated policy. No prediction, or an abstention (NaN, as
+/// `memo` and `checklist` mark one), is a forward.
+pub fn oos_of(mode: Mode, thr: f64, class_thr: Option<&[f64]>, p: Option<&[f64]>) -> Oos {
+    match p {
+        Some(p) if !p.iter().any(|x| x.is_nan()) && answers(mode, thr, class_thr, p) => Oos::Answer(argmax(p)),
+        _ => Oos::Forward,
+    }
+}
+
 /// A prediction and what it allows.
 #[derive(Clone, Debug)]
 pub struct Pred {
@@ -1240,18 +1294,7 @@ impl Serving {
         let (Some(mode), Some(pv)) = (f.mode, p.as_ref()) else {
             return Pred { p, eligible: false, novel, local: false };
         };
-        let eligible = !novel
-            && match mode {
-                Mode::OneSided => pv[1] < f.thr,
-                Mode::OneSidedYes => pv[1] > f.thr,
-                Mode::Symmetric => {
-                    let top = pv.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                    match &f.class_thr {
-                        Some(t) => top >= t[argmax(pv)],
-                        None => top >= f.thr,
-                    }
-                }
-            };
+        let eligible = !novel && answers(mode, f.thr, f.class_thr.as_deref(), pv);
         Pred { p, eligible, novel, local: eligible && !self.demoted }
     }
 

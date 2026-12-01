@@ -701,7 +701,7 @@ fn read_fit(path: &Path, m: FitMeta) -> Result<Fit> {
         }),
         None => None,
     };
-    Ok(Fit { readout: m.readout, pool, attn, sparse, neighbors, rules, blend, memo, net, checklist: m.checklist, class_thr: m.class_thr, mode: m.mode, thr: m.thr, refs, ref_dim: m.ref_dim, nn_floor: m.nn_floor, report: m.report })
+    Ok(Fit { readout: m.readout, pool, attn, sparse, neighbors, rules, blend, memo, net, checklist: m.checklist, class_thr: m.class_thr, mode: m.mode, thr: m.thr, refs, ref_dim: m.ref_dim, nn_floor: m.nn_floor, report: m.report, oos: vec![] })
 }
 
 /// Load a snapshot. The encoder must match the one that computed its features. `lead` replaces the recorded one
