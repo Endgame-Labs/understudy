@@ -2321,7 +2321,7 @@ pub fn run(cfg: ServeConfig) -> Result<()> {
     let (mode, keyed) = (cfg.mode, cfg.listener_key.is_some());
     let routes: Vec<String> = cfg.routes.iter().map(|r| format!("{} -> {}{}{}", r.pattern, r.url, if r.chat.is_some() { " (chat)" } else if r.clef.is_some() { " (clef)" } else { "" }, if r.bearer.is_some() { " (bearer)" } else { "" })).collect();
     let srv = start(cfg)?;
-    eprintln!("understudy serve: {} mode on http://{} (POST /v1/systemone, GET /status)", mode.name(), srv.addr);
+    eprintln!("understudy serve: {} mode on http://{} (POST /v1/systemone, POST /v1/decisions, GET /status, GET /healthz)", mode.name(), srv.addr);
     for r in routes {
         eprintln!("understudy serve:   {r}");
     }
