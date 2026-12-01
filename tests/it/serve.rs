@@ -2746,6 +2746,8 @@ fn a_slow_refit_does_not_hold_the_namespace_from_requests() {
     let up = Fake::start(oracle(true, Duration::from_millis(5)));
     let mut c = config(ServeMode::Serve, &up.url(), &up.url());
     c.factory = factory;
+    // longer than learning one answer takes on a loaded machine, and half the refit: a refit under the lock still shows
+    c.local_wait = Duration::from_millis(300);
     let srv = start(c).unwrap();
     // one sequential caller, never waiting for the learner
     let ag = agent();
