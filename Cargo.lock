@@ -1398,6 +1398,7 @@ dependencies = [
  "anyhow",
  "clap",
  "eg2cpu",
+ "flate2",
  "half",
  "rayon",
  "regex",

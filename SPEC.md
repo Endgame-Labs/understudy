@@ -776,7 +776,9 @@ a cap a request is forward-only and counted (`namespaces_refused`, `learners_ref
 `Content-Length`, any coding but `chunked`, bare line feeds, and a chunk not followed by CRLF are errors that close the
 connection. The upstream response bytes are relayed raw (no decompression, `Content-Encoding` kept, every value of a repeated
 header kept, `Connection`-nominated headers dropped); one over `--max-response-mib` (default 256) is a 502 with a capture note,
-never truncated. The caller's end-to-end request headers (`Idempotency-Key`, `Accept`, correlation ids, ...) go upstream; only
+never truncated. Learning, audits, `usage`, and the capture log's `response` read a decoded copy of a `gzip`, `x-gzip`,
+`deflate`, or `zstd` response (codings undone in reverse order, the decoded size held to `--max-response-mib`); any other
+coding is relayed and logged as `not learned: the response's Content-Encoding ... can't be read`. The caller's end-to-end request headers (`Idempotency-Key`, `Accept`, correlation ids, ...) go upstream; only
 hop-by-hop ones, `Host`, and `Content-Length` do not. 204 carries no `Content-Length`; 304 keeps the upstream's. Local
 probabilities are apportioned to sum to exactly 1 at four decimals. A background audit records the prediction that was
 served and the fit version that made it and agrees against those (`served` in the capture line; an audit across a refit is

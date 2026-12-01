@@ -1949,3 +1949,68 @@ fn shadow_mode_never_answers_locally() {
         assert_eq!(post(srv.addr, &request(RUNE, &st, questions())).h("x-understudy"), Some("lead"));
     }
 }
+
+// ---- encoded upstream responses (#19) ----------------------------------------------------------------------------
+
+/// The oracle, gzip-encoded (one stored deflate block) whenever the request accepts gzip, as most HTTP servers do.
+fn gzip_oracle() -> Handler {
+    let inner = oracle(true, Duration::ZERO);
+    Arc::new(move |s: &Seen| {
+        let mut r = inner(s);
+        let accepts = s.headers.iter().any(|(k, v)| k == "accept-encoding" && v.contains("gzip"));
+        if accepts {
+            r.body = gzip(&r.body);
+            r.headers.push(("content-encoding".into(), "gzip".into()));
+        }
+        r
+    })
+}
+
+#[test]
+fn a_gzip_response_is_relayed_as_it_came_and_learned_from() {
+    let up = Fake::start(gzip_oracle());
+    let dir = tmp("gzip");
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.capture = Some(dir.join("capture.jsonl"));
+    let srv = start(c).unwrap();
+    let ag = agent();
+    let mut r = Xoshiro::new(4);
+    for i in 0..200 {
+        let error = r.uniform() < 0.35;
+        let st = state_text(&mut r, error);
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), &[("accept-encoding", "gzip, deflate")]);
+        assert_eq!(out.status, 200);
+        if out.h("x-understudy") == Some("lead") {
+            assert_eq!(out.h("content-encoding"), Some("gzip"), "the caller gets the lead's encoded bytes");
+        }
+        if i % 20 == 19 {
+            assert!(srv.wait_idle(Duration::from_secs(30)));
+        }
+    }
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    let st = srv.status();
+    assert_eq!(st["learned"], st["lead"], "every gzip answer was learned from: {st}");
+    assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
+    assert!(st["local"].as_u64().unwrap() > 50, "and the graduated question answers locally: {st}");
+    let first = capture_lines(&dir.join("capture.jsonl")).into_iter().next().unwrap();
+    assert_eq!(first["learning"], "learned");
+    assert_eq!(first["usage"]["input_tokens"], 100, "usage is read from the decoded copy");
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_response_in_an_unreadable_coding_is_relayed_and_logged_as_not_learned() {
+    let up = Fake::start(Arc::new(|_: &Seen| reply(200, &[("content-type", "application/json"), ("content-encoding", "br")], b"\x0b\x02\x80{}\x03".to_vec())));
+    let dir = tmp("brotli");
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.capture = Some(dir.join("capture.jsonl"));
+    let srv = start(c).unwrap();
+    let out = post_with(&agent(), srv.addr, "/v1/systemone", &request(RUNE, "an error", spec()), &[("accept-encoding", "br")]);
+    assert_eq!((out.status, out.h("content-encoding")), (200, Some("br")));
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let line = capture_lines(&dir.join("capture.jsonl")).into_iter().next().unwrap();
+    assert!(line["learning"].as_str().unwrap().contains("\"br\" can't be read"), "{line}");
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}

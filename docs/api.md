@@ -386,7 +386,10 @@ The proxy's own errors have the shape:
 ```
 
 The upstream response bytes are relayed raw: no decompression, `Content-Encoding` kept, every value of a repeated header
-kept, and the `Connection`-nominated headers dropped. The caller's end-to-end request headers (`Idempotency-Key`,
+kept, and the `Connection`-nominated headers dropped. A caller's `Accept-Encoding` goes upstream (without one, Understudy
+asks for `identity`). An encoded response (`gzip`, `x-gzip`, `deflate`, or `zstd`) reaches the caller as it came, and
+Understudy learns from a decoded copy, held to `--max-response-mib`. A response in any other coding (`br`, for example) is
+relayed and not learned from; the capture line says why. The caller's end-to-end request headers (`Idempotency-Key`,
 `Accept`, correlation ids) go upstream; only hop-by-hop ones, `Host`, and `Content-Length` do not.
 
 ## Modes and serve options

@@ -28,6 +28,9 @@ The release steps are in [RELEASING.md](RELEASING.md).
   load too. (#17)
 - Encodings completed after a lead-only spell, or after the encoder designs join an `auto` race, are written to the
   snapshot. Before, the file of the first, smaller encoding was kept, and a restart lost the encoder features. (#17)
+- `serve` learns from compressed lead responses. A caller that sends `Accept-Encoding: gzip` (Python `requests`, `httpx`,
+  Go, and Node all do by default) used to get a gzip answer from the lead that was relayed but never learned from. The
+  caller still gets the encoded bytes; learning reads a decoded copy of `gzip`, `deflate`, and `zstd` responses. (#19)
 
 ## [0.1.0-preview.2] - 2026-11-02
 

@@ -32,6 +32,7 @@ ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 url = "2"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 
 [profile.release]

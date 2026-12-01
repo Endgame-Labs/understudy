@@ -794,8 +794,8 @@ fn end_to_end(headers: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 /// What goes upstream with the request's original bytes: the caller's end-to-end headers (all values of repeated
-/// ones), a default content type, `identity` encoding unless the caller chose one (an encoded answer can't be
-/// learned from, but is relayed as it is), and the route's own bearer key in place of the caller's authorization.
+/// ones), a default content type, `identity` encoding unless the caller chose one (an encoded answer is relayed as it
+/// is, and learned from through a decoded copy), and the route's own bearer key in place of the caller's authorization.
 fn upstream_headers(route: &Route, client: &[(String, String)]) -> Vec<(String, String)> {
     upstream_headers_with(route, client, true)
 }
@@ -1218,6 +1218,11 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let after = work(sh, Box::new(move || {
         let sh = sh2;
         let infos = infos.unwrap_or_else(|| question_infos(&parsed));
+        // an encoded response (the caller asked for gzip, say) is relayed as it came; learning reads a decoded copy
+        let (body, unreadable) = match plain_response(&headers, &body, sh.cfg.max_response) {
+            Ok(b) => (b.into_owned(), None),
+            Err(m) => (vec![], Some(m)),
+        };
         entry.insert("usage".into(), usage_of(&body));
         if sh.cfg.capture_bodies {
             entry.insert("request".into(), (*parsed).clone());
@@ -1235,7 +1240,12 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         let ns = if answered { sh.namespace(&route2, &model) } else { sh.find_namespace(&route2, &model) };
         let Some(ns) = ns else {
             entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
-            entry.insert("learning".into(), json!(if answered { "forward-only: --max-namespaces reached" } else { "not learned: the lead did not give an answer" }));
+            let why = match &unreadable {
+                Some(m) => format!("not learned: {m}"),
+                None if answered => "forward-only: --max-namespaces reached".into(),
+                None => "not learned: the lead did not give an answer".into(),
+            };
+            entry.insert("learning".into(), json!(why));
             entry.insert("questions".into(), json!(basic_questions(&infos)));
             sh.log(entry);
             return;
@@ -1244,6 +1254,44 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         sh.enqueue(&ns, Job { entry, req: parsed, infos, status, body, group, served: None });
     }));
     (resp, after)
+}
+
+/// An upstream response body as the learners read it: decoded when its `Content-Encoding` is `gzip`, `x-gzip`, `deflate`,
+/// or `zstd` (codings applied in order are undone in reverse), the body itself when it has none. The caller still gets
+/// the original bytes and header; this copy is only for learning, audits, `usage`, and the capture log. A coding it
+/// cannot read, or a decoded body over `max` bytes, is an Err that says so.
+fn plain_response<'a>(headers: &[(String, String)], body: &'a [u8], max: usize) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+    use std::borrow::Cow;
+    let codings: Vec<String> = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+        .flat_map(|(_, v)| v.split(','))
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && c != "identity")
+        .collect();
+    if codings.is_empty() {
+        return Ok(Cow::Borrowed(body));
+    }
+    let mut cur = body.to_vec();
+    for c in codings.iter().rev() {
+        let mut out = vec![];
+        let read = match c.as_str() {
+            "gzip" | "x-gzip" => flate2::read::MultiGzDecoder::new(&cur[..]).take(max as u64 + 1).read_to_end(&mut out),
+            "deflate" => flate2::read::ZlibDecoder::new(&cur[..]).take(max as u64 + 1).read_to_end(&mut out),
+            "zstd" => {
+                let window = (max as u64).max(8 << 20);
+                let mut dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(&cur[..], window).map_err(|e| format!("the zstd response is unreadable: {e}"))?;
+                (&mut dec).take(max as u64 + 1).read_to_end(&mut out)
+            }
+            other => return Err(format!("the response's Content-Encoding {other:?} can't be read for learning (gzip, deflate, and zstd can)")),
+        };
+        read.map_err(|e| format!("the {c} response is unreadable: {e}"))?;
+        if out.len() > max {
+            return Err(format!("the decoded response is over the {max}-byte limit (--max-response-mib)"));
+        }
+        cur = out;
+    }
+    Ok(Cow::Owned(cur))
 }
 
 /// The request body decoded, when its `Content-Encoding` is `zstd` (None when it has none). Other codings are refused
@@ -1413,9 +1461,18 @@ fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstr
     match r {
         Ok(u) => {
             entry.insert("status".into(), json!(u.status));
-            entry.insert("usage".into(), usage_of(&u.body));
+            let body = match plain_response(&u.headers, &u.body, sh.cfg.max_response) {
+                Ok(b) => b.into_owned(),
+                Err(m) => {
+                    entry.insert("learning".into(), json!(format!("audit not learned: {m}")));
+                    entry.insert("questions".into(), json!(basic_questions(&infos)));
+                    sh.log(entry);
+                    return;
+                }
+            };
+            entry.insert("usage".into(), usage_of(&body));
             match sh.find_namespace(&route, &model) {
-                Some(ns) => sh.enqueue(&ns, Job { entry, req: parsed, infos, status: u.status, body: u.body, group, served: Some(served) }),
+                Some(ns) => sh.enqueue(&ns, Job { entry, req: parsed, infos, status: u.status, body, group, served: Some(served) }),
                 None => {
                     entry.insert("learning".into(), json!("audit not learned: the namespace is gone"));
                     entry.insert("questions".into(), json!(basic_questions(&infos)));
