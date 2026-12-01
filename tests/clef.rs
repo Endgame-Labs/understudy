@@ -258,6 +258,10 @@ fn config_builds_clef_routes_and_a_missing_account_is_a_clear_error() {
     let e = w.a.config_with(&no_account, 0.1, factory()).err().expect("no account").to_string();
     assert!(e.contains("account") && e.contains(clef::ACCOUNT_ENV), "{e}");
     let with = Config::parse("[leads.cf]\nkind = \"clef\"\nurl = \"http://localhost:9/\"\naccount = \"acct-x\"\nroute = \"clef*\"\nkey_env = \"UNDERSTUDY_CLEF_TEST_UNSET\"\n").unwrap();
+    // an unset key_env is an error, never a fallback to the caller's Authorization (#18)
+    let e = format!("{:#}", w.a.config_with(&with, 0.1, factory()).err().expect("unset key_env"));
+    assert!(e.contains("UNDERSTUDY_CLEF_TEST_UNSET"), "{e}");
+    let with = Config::parse("[leads.cf]\nkind = \"clef\"\nurl = \"http://localhost:9/\"\naccount = \"acct-x\"\nroute = \"clef*\"\n").unwrap();
     let c = w.a.config_with(&with, 0.1, factory()).unwrap();
     let r = &c.routes[0];
     assert!(r.matches("clef") && r.matches("@cf/cloudflare/clef-flash") && !r.matches("other"));
