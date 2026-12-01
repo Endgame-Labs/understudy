@@ -866,7 +866,37 @@ fn race_forwarded_calls_add_no_latency_to_the_lead() {
         v[v.len() / 2]
     };
     let (md, mp) = (med(&mut d), med(&mut p));
-    assert!(mp - md < 2.0, "race adds {:.3} ms at p50 (direct {md:.3}, via {mp:.3})", mp - md);
+    // a loose wall-clock bound, as for shadow: this binary runs dozens of tests in parallel on shared runners; the
+    // invariant itself is checked without timing noise in the next test
+    assert!(mp - md < 10.0, "race adds {:.3} ms at p50 (direct {md:.3}, via {mp:.3})", mp - md);
+}
+
+#[test]
+fn a_race_forward_never_waits_for_a_slow_local_computation() {
+    let delay = Arc::new(AtomicU64::new(0));
+    let up = Fake::start(slowable(&delay));
+    let mut c = config(ServeMode::Race, &up.url(), &up.url());
+    // the local path may wait this long for the namespace (a refit holds it), so a race that waited for it would show
+    c.local_wait = Duration::from_millis(2000);
+    let srv = Arc::new(start(c).unwrap());
+    teach(&srv, RUNE, 40, 3, &spec);
+    delay.store(50, Ordering::Relaxed);
+    // hold the namespace as a long refit would, for 3 s
+    let (held, s2) = (Arc::new(std::sync::Barrier::new(2)), srv.clone());
+    let h2 = held.clone();
+    let holder = std::thread::spawn(move || {
+        s2.with_proxy("rune", RUNE, |_| {
+            h2.wait();
+            std::thread::sleep(Duration::from_millis(3000));
+        });
+    });
+    held.wait();
+    let t = Instant::now();
+    let out = post(srv.addr, &request(RUNE, "alpha beta gamma fresh", spec()));
+    let took = t.elapsed();
+    assert_eq!(out.h("x-understudy"), Some("lead"));
+    assert!(took < Duration::from_millis(1500), "the forwarded answer took {took:?}: it waited for the local path (up to 2 s)");
+    holder.join().unwrap();
 }
 
 #[test]

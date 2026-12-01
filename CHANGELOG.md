@@ -6,6 +6,16 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `race_forwarded_calls_add_no_latency_to_the_lead` no longer fails on loaded machines: its wall-clock bound is 10 ms, as
+  for shadow mode, and a new test checks the invariant without timing noise (a forwarded race answer never waits for a
+  local path held for seconds). (#21)
+- A local benchmark leaves the checkout clean: `understudy-bench` writes runs to `bench-runs/` (gitignored) by default,
+  not the tracked `runs/`. `--runs-dir DIR` chooses another directory; the committed runs use `--runs-dir runs`. (#30)
+- The declared minimum Rust version is 1.89, in `Cargo.toml`, the vendored encoder, and `CONTRIBUTING.md`. 1.88 never
+  built: the encoder's AVX-512 intrinsics were stabilized in 1.89. (#14)
+
 ## [0.1.1] - 2026-12-01
 
 Documentation that matches the code: what `serve` writes to disk, which leads work, what graduation guarantees, and how
@@ -13,10 +23,6 @@ accurate the benchmark results are against the ground truth, not only against th
 
 ### Fixed
 
-- A local benchmark leaves the checkout clean: `understudy-bench` writes runs to `bench-runs/` (gitignored) by default,
-  not the tracked `runs/`. `--runs-dir DIR` chooses another directory; the committed runs use `--runs-dir runs`. (#30)
-- The declared minimum Rust version is 1.89, in `Cargo.toml`, the vendored encoder, and `CONTRIBUTING.md`. 1.88 never
-  built: the encoder's AVX-512 intrinsics were stabilized in 1.89. (#14)
 - The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use
   instead) is gone, and an unused variable in a test is removed. (#31)
 - The release workflow retries the download of its build tool (`dist`). A transient download failure stopped the first
