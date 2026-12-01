@@ -206,12 +206,43 @@ error. Understudy never guesses.
   any lead's answers, so they are coarser than a native lead's.
 
 The answers are then built like a System One lead's: `{"type":"noul","noul":p_yes}`, `{"type":"choice","choice",...}`,
-`{"type":"score","score":expected,...}`, with `usage` summed over the calls.
+`{"type":"score","score":expected,...}`, with `usage` summed over the answered calls.
+
+**A failed question.** A question whose call fails (an unreadable answer, an error status, a transport failure, or a
+response over the limit) gets no entry in `answers` and none in `understudy.probabilities`. It is listed in a top-level
+`errors` object instead, and the other questions are answered as usual:
+
+```json
+{
+  "model": "example-chat-model",
+  "answers": {"urgent": {"type": "noul", "noul": 0.9}},
+  "errors": {"queue": {"type": "bad_gateway", "status": 502, "message": "the chat lead's answer was unusable: no JSON in the reply: ..."}},
+  "usage": {"input_tokens": 40, "cached_input_tokens": 0, "output_tokens": 6},
+  "understudy": {"adapter": "chat", "probabilities": {"urgent": "fixed"}}
+}
+```
+
+| failure | `type` | `status` | `message` |
+|---|---|---|---|
+| a 2xx with no readable answer, or one outside the options | `bad_gateway` | 502 | why the answer was unusable |
+| a non-2xx status from the chat endpoint | `upstream_error` | the endpoint's status | the endpoint's error body |
+| no response (connection, reset) | `upstream_unreachable` | 502 (504 on a timeout) | the transport error |
+| a response over the limit | `upstream_response_too_large` | 502 | the limit |
+
+`status` is the status the request would have had if that question were its only one. Messages are cut to 1,000
+characters. `errors` is absent when every question was answered. When **every** question fails, there is no System One
+response: the request fails with the first question's error (in request order), as described under **In `serve`** below.
+A question that is not a valid System One question fails the whole request. The CLI leads (`judge`, `train`) retry only
+the questions that failed (408, 429, 5xx, transport, and unreadable answers); any other failure, or a question still
+failing after the last attempt, fails that lead call.
 
 **In `serve`.** A route with `kind = "chat"` (or `--chat-route`) keeps the drop-in contract: callers still send System One and get
 System One back, whether the request is forwarded, audited, or raced. A forward is not byte-exact there (the body is the adapter's)
-and carries `understudy.adapter`. A chat endpoint's error status and body are relayed unchanged (a 429 stays a 429); a reply with
-no readable answer is a 502 `bad_gateway`. A chat endpoint's `Retry-After` is relayed too. At most 8 questions of one request run at once, and a chat response over `--max-response-mib` is a 502 `upstream_response_too_large`, as for a System One route.
+and carries `understudy.adapter`. When some questions are answered and others fail, the response is a 200 with the answers and
+an `errors` entry per failed question (above). Understudy learns from the answered questions only; a failed question gets no
+example and no local answer is made up for it. When every question fails, the first question's failure is the response: a chat
+endpoint's error status and body are relayed unchanged (a 429 stays a 429, with its `Retry-After`), and a reply with no readable
+answer is a 502 `bad_gateway`. At most 8 questions of one request run at once, and a chat response over `--max-response-mib` is a 502 `upstream_response_too_large`, as for a System One route.
 
 ## Request and response
 
@@ -365,7 +396,8 @@ x-understudy: local
 
 ## Error passthrough
 
-Upstream errors are never turned into 200s and never retried by the proxy:
+Upstream errors are never turned into 200s and never retried by the proxy. The exception is a [chat route](#chat-lead-adapter)
+request where some questions were answered: it is a 200 whose `errors` object lists the questions that failed.
 
 | status | what happens |
 |---|---|

@@ -1761,6 +1761,39 @@ fn a_chat_route_passes_chat_errors_through_and_rejects_non_decisions() {
 }
 
 #[test]
+fn a_chat_route_answers_the_other_questions_when_one_answer_is_unusable() {
+    // "Broken?" gets a reply that is not an answer; the other questions get the oracle's
+    let oracle = chat_oracle();
+    let up = Fake::start(Arc::new(move |s: &Seen| {
+        let v: Value = serde_json::from_slice(&s.body).unwrap();
+        if v["messages"][1]["content"].as_str().unwrap().contains("Broken?") {
+            let body = json!({"choices": [{"message": {"content": "hmm, hard to say"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 30, "completion_tokens": 4}});
+            return reply(200, &[("content-type", "application/json")], serde_json::to_vec(&body).unwrap());
+        }
+        oracle(s)
+    }));
+    let srv = chat_server(ServeMode::Shadow, &up);
+    let noul = |i: &str| json!({"type": "noul", "instructions": i, "criteria": {"true": "yes", "false": "no"}});
+    let questions = json!({"decision": choice("Which way?", &[("A", "heal"), ("B", "tune")]), "urgent": noul("Urgent?"), "broken": noul("Broken?")});
+    let out = post(srv.addr, &request("chatm-1", "an error happened", questions));
+    assert_eq!((out.status, out.h("x-understudy")), (200, Some("lead")), "{}", String::from_utf8_lossy(&out.body));
+    let v = out.json();
+    assert_eq!(v["answers"]["decision"]["choice"], "A");
+    assert_eq!(v["answers"]["urgent"]["noul"], 0.9);
+    assert!(v["answers"].get("broken").is_none(), "{v}");
+    assert_eq!(v["errors"]["broken"]["type"], "bad_gateway");
+    assert_eq!(v["errors"]["broken"]["status"], 502);
+    assert!(v["errors"]["broken"]["message"].as_str().unwrap().contains("unusable"));
+    assert_eq!(v["errors"].as_object().unwrap().len(), 1);
+    assert_eq!(up.calls(), 3);
+    // the answered questions are learned; the failed one gets a learner with no example
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let mut ex: Vec<usize> = learners(&srv, "chat", "chatm-1").iter().map(|l| l.2).collect();
+    ex.sort();
+    assert_eq!(ex, [0, 1, 1]);
+}
+
+#[test]
 fn a_chat_route_follows_the_serve_response_limit_not_the_spec_default() {
     // 17 MiB is over the chat spec's own 16 MiB default but under the configured 32 MiB
     const BIG: usize = 17 << 20;

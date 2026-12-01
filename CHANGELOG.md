@@ -26,6 +26,10 @@ commands, benchmarks that leave the checkout clean, and fixes for two flaky test
 
 ### Fixed
 
+- A chat route no longer turns a whole request into a 502 when one question's chat answer is unusable or its call
+  fails. The other questions are answered and learned from, and the response is a 200 with a top-level
+  `errors: {name: {type, status, message}}` for the failed questions. The request fails only when every question
+  failed. The `chat` CLI lead retries only the questions that failed. (#29)
 - `serve` no longer loses a background audit that is in flight at shutdown, and `wait_idle` no longer returns before
   an audit's lead answer is queued for learning. The audit counter was released before the answer was queued, so
   shutdown could drop the audit and `an_audit_compares_the_prediction_that_was_served_at_the_fit_that_served_it` failed

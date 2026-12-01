@@ -67,18 +67,31 @@ impl Lead for Chat {
         let auth = self.key.as_ref().map(|k| format!("Bearer {k}"));
         let mut wait = Duration::from_secs(2);
         let mut last = None;
+        // a retry asks only the questions still unanswered
+        let mut answers = Map::new();
+        let mut pending = questions.clone();
         for attempt in 0..self.attempts {
             if attempt > 0 {
                 std::thread::sleep(wait);
                 wait *= 2;
             }
-            match chat::ask(&self.agent, &self.spec, auth.as_deref(), &self.model, state, questions) {
-                Ok(r) => return Ok(r.answers),
-                Err(e) if e.retryable() => last = Some(e),
+            match chat::ask(&self.agent, &self.spec, auth.as_deref(), &self.model, state, &pending) {
+                Ok(r) => {
+                    pending.retain(|name, _| !r.answers.contains_key(name));
+                    answers.extend(r.answers);
+                    if let Some((name, e)) = r.failed.iter().find(|(_, e)| !e.retryable()) {
+                        bail!("question {name:?}: {e}");
+                    }
+                    match r.failed.into_iter().next() {
+                        None => return Ok(answers),
+                        Some((name, e)) => last = Some(anyhow!("question {name:?}: {e}")),
+                    }
+                }
+                Err(e) if e.retryable() => last = Some(anyhow!("{e}")),
                 Err(e) => bail!("{e}"),
             }
         }
-        Err(last.map_or_else(|| anyhow!("lead failed"), |e| anyhow!("{e}")))
+        Err(last.unwrap_or_else(|| anyhow!("lead failed")))
     }
 
     fn describe(&self) -> Value {

@@ -61,13 +61,20 @@ still speaks System One: the adapter (`src/chat.rs`) turns each question of a re
 answer shapes above, so the snapshot, the statistics, and `serve` are unchanged.
 - **One call per question**, concurrently (not one per request): each call has one small answer schema, a failure costs one
   question, and the answer token's logprobs belong to that question alone. The state is repeated per question.
+- **A failed question** (an unreadable answer, a non-2xx status, a transport failure, a response over the limit) is left out
+  of `answers`, `understudy.probabilities`, and `usage`, and listed in a top-level `errors: {name: {"type", "status",
+  "message"}}`: `type` is `bad_gateway` (unusable answer, 502), `upstream_error` (the endpoint's status), `upstream_unreachable`
+  (502, or 504 on a timeout), or `upstream_response_too_large` (502); `status` is what the request would have had with that
+  question alone; `message` is cut to 1,000 characters. `errors` is absent when every question was answered. The request
+  fails only when every question failed, with the first question's error in request order. An invalid question fails the
+  whole request. The CLI leads retry only the failed questions.
 - **Prompt** (exact text in `docs/api.md`): a fixed system message and a user message with the question's instructions, its
   criteria, the answer format, and the state. The reply is asked as `{"answer": ...}`: a JSON boolean (`noul`), one of the
   criteria keys (`choice`) or a level index (`score`). `temperature` 0; `max_tokens` 2048.
 - **`response_format`** is a `json_schema` (`{"answer"}` with a boolean, an enum of the options, or an enum of level indices). If
   the endpoint answers 400 or 422 the call is repeated once without `response_format` and `logprobs`, remembered for later calls,
   and the JSON is parsed out of the text (the whole text, a fenced block, or the first balanced `{...}`). A reply with no readable
-  answer, or one outside the question's options, is an error (a 502 in `serve`); nothing is guessed.
+  answer, or one outside the question's options, is an error for that question; nothing is guessed.
 - **Probabilities.** A chat API returns no class probabilities. With `logprobs` (`top_logprobs` 5), the answer token's alternatives
   that identify exactly one option by prefix (case-insensitive) give that option's mass; the masses are renormalized, floored at
   1e-4, and used only if they hold at least half the probability and their argmax is the option the text chose. Otherwise
@@ -77,9 +84,11 @@ answer shapes above, so the snapshot, the statistics, and `serve` are unchanged.
   (`noul`: `p_yes`; `choice`: probabilities and confidence; `score`: expected level). The response says which, per
   question: `"understudy": {"adapter": "chat", "probabilities": {name: "logprobs"|"fixed"}}`. Soft labels from a fixed confidence
   make the learners' lead-probability targets coarser than a native lead's; keep that in mind when comparing leads.
-- **Errors.** A non-2xx status from the chat endpoint is relayed as it is (status, body, `Content-Type`, and `Retry-After`) by
-  `serve`, and retried (408, 429, 5xx, transport) by the CLI leads like System One ones. If the schema request is refused (400/422)
-  and the plain retry fails too, the retry's failure is the one reported (a 429 there stays retryable).
+- **Errors.** In `serve`, a request with some answered questions is a 200 with `errors` for the rest; learning uses the
+  answered questions only, and a failed question gets no example. When every question failed, a non-2xx status from the
+  chat endpoint is relayed as it is (status, body, `Content-Type`, and `Retry-After`) and an unreadable answer is a 502
+  `bad_gateway`. The CLI leads retry failed questions (408, 429, 5xx, transport, an unreadable answer) like System One
+  requests. If the schema request is refused (400/422) and the plain retry fails too, the retry's failure is the one reported (a 429 there stays retryable).
 - **Limits.** At most 8 questions of a request are in flight at once. A response (or error body) over the limit (16 MiB for the
   CLI leads; `--max-response-mib` in `serve`, where it is a 502 `upstream_response_too_large`) is never read further or truncated.
 
@@ -727,7 +736,7 @@ this off. A route with its own key answers every caller locally.
 retry and have their own deadlines). The upstream's status, body bytes, `Content-Type`, `Retry-After`, and other
 headers (e.g. `fireworks-server-processing-time`) come back unchanged, whatever the status: 400 `max_tokens_exceeded`,
 402 billing, 413/422, 429/503 with either `Retry-After` form, other 5xx, and malformed JSON are all passed through, never
-turned into 200s. Only a transport failure has no upstream response: it becomes 502 (504 on a timeout, `--timeout-secs`,
+turned into 200s (a chat route's request with some answered questions is a 200 carrying `errors` for the failed ones). Only a transport failure has no upstream response: it becomes 502 (504 on a timeout, `--timeout-secs`,
 default 120) with `{"error":{"type":"upstream_unreachable",...}}`, which callers treat as retryable. Every response
 carries `x-understudy: lead` (forwarded), `local` (answered here) or `error` (the proxy's own).
 

@@ -7,7 +7,8 @@
 //! * **One chat call per question** (not one per request). Each call has a single, small answer schema, a failure
 //!   costs one question and not the whole request, and the answer's token carries that question's logprobs, which a
 //!   combined answer would mix. The state is repeated per question; a provider's prompt cache absorbs most of that.
-//!   Questions of one request run concurrently.
+//!   Questions of one request run concurrently. A question whose call fails gets no answer and an entry in the
+//!   response's `errors` instead; the request fails only when every question did.
 //! * The prompt is fixed ([`prompt`], documented in `docs/api.md`). The reply is requested as `{"answer": ...}` under
 //!   a JSON-schema `response_format`; if the endpoint rejects that (HTTP 400/422) the call is retried once plain and
 //!   the JSON is parsed out of the text instead.
@@ -123,7 +124,31 @@ impl std::fmt::Display for ChatError {
 
 impl std::error::Error for ChatError {}
 
+/// Longest error message put in a per-question error object, in characters.
+const MAX_ERROR_MESSAGE: usize = 1000;
+
 impl ChatError {
+    /// The status a request would get if this were its only question: the endpoint's own for [`ChatError::Http`], 504 for
+    /// a timeout, else 502.
+    pub fn status(&self) -> u16 {
+        match self {
+            ChatError::Http { status, .. } => *status,
+            ChatError::Transport { timed_out: true, .. } => 504,
+            _ => 502,
+        }
+    }
+
+    /// The per-question error object in a System One response's `errors`: `{"type", "status", "message"}`.
+    pub fn to_wire(&self) -> Value {
+        let (kind, message) = match self {
+            ChatError::Http { body, .. } => ("upstream_error", String::from_utf8_lossy(body).into_owned()),
+            ChatError::TooLarge(n) => ("upstream_response_too_large", format!("the chat endpoint's response is over the {n}-byte limit")),
+            ChatError::Transport { msg, .. } => ("upstream_unreachable", msg.clone()),
+            ChatError::Unusable(m) => ("bad_gateway", format!("the chat lead's answer was unusable: {m}")),
+        };
+        json!({"type": kind, "status": self.status(), "message": message.chars().take(MAX_ERROR_MESSAGE).collect::<String>()})
+    }
+
     /// Worth another attempt: a transient status, a transport failure or an unreadable answer.
     pub fn retryable(&self) -> bool {
         match self {
@@ -142,13 +167,21 @@ pub struct ChatResponse {
     /// Per question: `"logprobs"` or `"fixed"`.
     pub sources: Map<String, Value>,
     pub usage: Value,
+    /// The questions that got no answer, in request order, and why. Empty when every question was answered.
+    pub failed: Vec<(String, ChatError)>,
 }
 
 impl ChatResponse {
-    /// The System One body: `{model, answers, usage, understudy: {adapter, probabilities}}`.
+    /// The System One body: `{model, answers, usage, understudy: {adapter, probabilities}}`, plus
+    /// `errors: {name: {type, status, message}}` when a question got no answer.
     pub fn to_systemone(&self) -> Value {
-        json!({"model": self.model, "answers": self.answers, "usage": self.usage,
-               "understudy": {"adapter": "chat", "probabilities": self.sources}})
+        let mut v = json!({"model": self.model, "answers": self.answers, "usage": self.usage,
+                           "understudy": {"adapter": "chat", "probabilities": self.sources}});
+        if !self.failed.is_empty() {
+            let errors: Map<String, Value> = self.failed.iter().map(|(n, e)| (n.clone(), e.to_wire())).collect();
+            v["errors"] = Value::Object(errors);
+        }
+        v
     }
 }
 
@@ -474,6 +507,10 @@ fn ask_one(agent: &ureq::Agent, spec: &ChatSpec, auth: Option<&str>, model: &str
 
 /// Answer a System One request through the chat endpoint: one call per question, concurrently. `auth` is the whole
 /// `Authorization` header value (never logged); `request_model` is used when the spec names no model.
+///
+/// A question whose call fails is left out of `answers` and listed in [`ChatResponse::failed`]; the others are kept.
+/// The result is an Err only when the request has questions and every one failed: the first question's error, in
+/// request order. A question that is not a valid System One question fails the whole request.
 pub fn ask(agent: &ureq::Agent, spec: &ChatSpec, auth: Option<&str>, request_model: &str, state: &Value, questions: &Map<String, Value>) -> Result<ChatResponse, ChatError> {
     let model = spec.model.as_deref().unwrap_or(request_model);
     let mut qs = vec![];
@@ -496,10 +533,16 @@ pub fn ask(agent: &ureq::Agent, spec: &ChatSpec, auth: Option<&str>, request_mod
         .into_iter()
         .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Err(ChatError::Unusable("the chat worker panicked".into()))))
         .collect();
-    let mut out = ChatResponse { model: model.to_string(), answers: Map::new(), sources: Map::new(), usage: Value::Null };
+    let mut out = ChatResponse { model: model.to_string(), answers: Map::new(), sources: Map::new(), usage: Value::Null, failed: vec![] };
     let (mut pt, mut ct, mut cp) = (0, 0, 0);
     for ((name, _), r) in qs.iter().zip(reads) {
-        let r = r?;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                out.failed.push(((*name).clone(), e));
+                continue;
+            }
+        };
         out.answers.insert((*name).clone(), r.answer);
         out.sources.insert((*name).clone(), json!(r.source));
         pt += r.prompt_tokens;
@@ -507,6 +550,9 @@ pub fn ask(agent: &ureq::Agent, spec: &ChatSpec, auth: Option<&str>, request_mod
         ct += r.completion_tokens;
     }
     out.usage = json!({"input_tokens": pt, "cached_input_tokens": cp, "output_tokens": ct});
+    if out.answers.is_empty() && !out.failed.is_empty() {
+        return Err(out.failed.swap_remove(0).1);
+    }
     Ok(out)
 }
 

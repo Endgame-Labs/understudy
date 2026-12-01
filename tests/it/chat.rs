@@ -371,3 +371,80 @@ fn a_failed_plain_fallback_reports_its_own_error() {
     }
     assert_eq!(f.seen().len(), 2);
 }
+
+// ---- one failed question in a batch -------------------------------------------------------------------------------
+
+/// A fake whose answer depends on the question: "Is this support ticket urgent?" gets an unreadable reply, "Which
+/// queue?" a 429, and the rest a valid answer.
+fn mixed() -> Handler {
+    Arc::new(|s| {
+        let user = s.body["messages"][1]["content"].as_str().unwrap_or("");
+        if user.contains("urgent") {
+            (200, completion("I am not sure."))
+        } else if user.contains("Which queue") {
+            (429, "{\"error\":\"slow down\"}".into())
+        } else {
+            (200, completion("{\"answer\": 2}"))
+        }
+    })
+}
+
+#[test]
+fn a_failed_question_costs_only_that_question() {
+    let f = Fake::start(mixed());
+    let mut questions = qs("urgent", noul());
+    questions.insert("queue".into(), choice());
+    questions.insert("polite".into(), score());
+    let r = chat::ask(&agent(), &ChatSpec::new(&f.base()), None, "m", &json!("x"), &questions).unwrap();
+    assert_eq!(f.seen().len(), 3);
+    assert_eq!(r.answers.keys().collect::<Vec<_>>(), ["polite"]);
+    assert_eq!(r.answers["polite"]["type"], "score");
+    // usage counts the answered call only
+    assert_eq!(r.usage["input_tokens"], 40);
+    let v = r.to_systemone();
+    assert_eq!(v["errors"]["urgent"]["type"], "bad_gateway");
+    assert_eq!(v["errors"]["urgent"]["status"], 502);
+    assert!(v["errors"]["urgent"]["message"].as_str().unwrap().contains("unusable"));
+    assert_eq!(v["errors"]["queue"], json!({"type": "upstream_error", "status": 429, "message": "{\"error\":\"slow down\"}"}));
+    assert!(v["answers"].get("urgent").is_none() && v["answers"].get("queue").is_none());
+    assert!(v["understudy"]["probabilities"].get("urgent").is_none());
+    // every question failed: the first one's error, in request order
+    let mut both = qs("urgent", noul());
+    both.insert("queue".into(), choice());
+    assert!(matches!(chat::ask(&agent(), &ChatSpec::new(&f.base()), None, "m", &json!("x"), &both), Err(ChatError::Unusable(_))));
+    // an answered request carries no errors key
+    let ok = chat::ask(&agent(), &ChatSpec::new(&f.base()), None, "m", &json!("x"), &qs("polite", score())).unwrap();
+    assert!(ok.to_systemone().get("errors").is_none());
+}
+
+#[test]
+fn the_chat_lead_retries_only_the_questions_that_failed() {
+    let n = Arc::new(Mutex::new(0));
+    let n2 = n.clone();
+    let f = Fake::start(Arc::new(move |s| {
+        let user = s.body["messages"][1]["content"].as_str().unwrap_or("").to_string();
+        if user.contains("urgent") {
+            let mut n = n2.lock().unwrap();
+            *n += 1;
+            if *n == 1 { (200, completion("I am not sure.")) } else { (200, completion("{\"answer\": true}")) }
+        } else {
+            (200, completion("{\"answer\": 2}"))
+        }
+    }));
+    let mut lead = Chat::new(ChatSpec::new(&f.base()), "m");
+    lead.attempts = 2;
+    let mut questions = qs("urgent", noul());
+    questions.insert("polite".into(), score());
+    let a = lead.ask(None, &json!("x"), &questions).unwrap();
+    assert_eq!(a["urgent"]["noul"], 0.9);
+    assert_eq!(a["polite"]["type"], "score");
+    // two calls the first time, one (the failed question) the second
+    assert_eq!(f.seen().len(), 3);
+    // a non-retryable failure of one question fails the lead's answer at once
+    let f = Fake::start(Arc::new(|s: &Seen| {
+        if s.body["messages"][1]["content"].as_str().unwrap_or("").contains("urgent") { (404, "no such model".into()) } else { (200, completion("{\"answer\": 2}")) }
+    }));
+    let e = Chat::new(ChatSpec::new(&f.base()), "m").ask(None, &json!("x"), &questions).unwrap_err().to_string();
+    assert!(e.contains("\"urgent\"") && e.contains("404"), "{e}");
+    assert_eq!(f.seen().len(), 2);
+}
