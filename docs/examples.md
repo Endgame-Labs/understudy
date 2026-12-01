@@ -72,19 +72,29 @@ requests were forwarded exactly as if Understudy were not there.
 
 ### Running
 
+`serve` needs a lead to forward to: `--lead-url` names one (a System One endpoint), or a lead config file defines routes
+(see [leads](leads/README.md)). Replace `LEAD_URL` below with yours.
+
 ```bash
-# shadow (watch only; the default `serve` mode answers graduated questions): nothing changes for the caller, and the capture log shows what it would answer
-understudy serve --mode shadow --understudent keywords --snapshot-dir snapshots --capture capture.jsonl &
+LEAD_URL=https://your-lead.example/v1/systemone
+
+# shadow (watch only): nothing changes for the caller, and the capture log shows what it would answer
+understudy serve --mode shadow --lead-url "$LEAD_URL" --understudent keywords \
+  --snapshot-dir snapshots --capture capture.jsonl &
+SHADOW=$!
 
 # send traffic (your caller, pointed at http://127.0.0.1:8787/v1/systemone), then:
 curl -s http://127.0.0.1:8787/status | jq '.namespaces[].learners'
 jq -c '.questions[] | {state: .learner_state, would: .understudent.would_answer_local, agree}' capture.jsonl | tail
 
-# when the capture log's agreement is where you want it:
-understudy serve --mode serve --understudent keywords --snapshot-dir snapshots
+# when the capture log's agreement is where you want it, stop shadow (it saves its snapshots on SIGTERM) and
+# start serve on the same port and snapshot directory
+kill "$SHADOW" && wait "$SHADOW"
+understudy serve --mode serve --lead-url "$LEAD_URL" --understudent keywords --snapshot-dir snapshots
 ```
 
-The snapshot directory keeps what was learned across restarts, so a restart does not forget a graduated question.
+The snapshot directory keeps what was learned across restarts, so a restart does not forget a graduated question; `serve`
+loads it at startup.
 
 ## B. A broad question stays lead-only
 
@@ -144,14 +154,29 @@ cargo build --release                                     # target/release/under
 #    committed examples exist under data/ (a small synthetic set per decision kind)
 target/understudy-bench datasets                          # what synth can build
 
-# 2. replay, cold start, no network (the lead's answers are recorded)
+# 2. replay, cold start: no network, no credentials, and no model (the lead's answers are recorded, and these
+#    designs read no embeddings)
 target/understudy-bench run --run try1 --lead rune \
   --datasets tool_failed,output_kind \
-  --systems understudent:keywords,understudent:deep,understudent:auto
+  --systems understudent:keywords,understudent:shape,understudent:memo
 
 # 3. the report
 target/understudy-bench report --run try1                 # runs/try1/REPORT.md and results.json
 ```
+
+The encoder designs (`lite`, `probe`, `deep`, `neighbors`, `net`, `blend`, and `auto`'s encoder candidates) need the
+EmbeddingGemma 2 checkpoint. Fetch it once (about 1.5 GB, verified by SHA-256), then compare them:
+
+```bash
+target/release/understudy model fetch
+target/understudy-bench run --run try2 --lead rune \
+  --datasets tool_failed,output_kind \
+  --systems understudent:keywords,understudent:deep,understudent:auto
+target/understudy-bench report --run try2
+```
+
+`run` runs every system, then exits non-zero and names the systems that failed (an encoder design with no checkpoint, for
+example), so a script or CI job catches a partial benchmark.
 
 `--systems` accepts `understudent:<deep|probe|keywords|lite|neighbors|shape|blend|memo|ladder|auto>` (and `hunch`, an optional external
 baseline that needs the Python runner). Extra understudent flags go through `--understudent-arg`, for example

@@ -873,7 +873,7 @@ follow the every-100 refit schedule).
   NAME is a System One lead of the lead config file (`[leads.NAME]`: `url`, `model`, `key_env`; the Go side reads the same file
   with a minimal TOML reader); `--url` and `--model` together need no config. `run --lead NAME` only names the recorded
   `lead.NAME.jsonl` to replay and needs no config.
-- `understudy-bench run --systems understudent,hunch [--datasets ...] --run NAME`: builds streams, runs the replays (`hunch` is an optional external baseline).
+- `understudy-bench run --systems understudent,hunch [--datasets ...] --run NAME`: builds streams, runs the replays (`hunch` is an optional external baseline). Every system runs; if any failed, `run` exits non-zero and names them.
   - `--train-ladder 200,1000,2000,5000,10000 [--train-pool <test>=<pool> ...]`: a **fixed-test learning curve** instead.
     For each rung N and each understudent system: `understudy train` on the first N lead-labeled items of the dataset's
     training pool (default `<x>_per` -> `<x>_big_per`; the pool must ask the same question), then `understudy judge

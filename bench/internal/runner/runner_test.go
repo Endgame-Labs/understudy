@@ -1,6 +1,10 @@
 package runner
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -70,5 +74,40 @@ func TestHunchIsAnOptionalBaseline(t *testing.T) {
 	}
 	if n, err := NormalizeSystem("hunch"); err != nil || n != "hunch" {
 		t.Fatalf("hunch still selectable: %q %v", n, err)
+	}
+}
+
+// A system that fails makes the run fail (so CI catches it), after every other system has run.
+func TestAFailedSystemFailsTheRun(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join("..", "..", "..", "data", "tool_failed")
+	dst := filepath.Join(root, "data", "tool_failed")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"question.json", "items.jsonl", "lead.rune.jsonl"} {
+		b, err := os.ReadFile(filepath.Join(src, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, f), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a stand-in binary: deep fails (no model), as it does with no checkpoint fetched
+	bin := filepath.Join(root, "understudy")
+	script := "#!/bin/sh\ncase \"$*\" in *deep*) echo 'Error: no EmbeddingGemma 2 model found' >&2; exit 1;; esac\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	c := Config{Root: root, Run: "r", Lead: "rune", Datasets: []string{"tool_failed"}, Systems: []string{"understudent-keywords", "understudent-deep"},
+		Modes: []string{"replay"}, UnderstudyBin: bin, Parallel: 1, Log: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}
+	err := Run(context.Background(), c)
+	if err == nil || !strings.Contains(err.Error(), "understudent-deep") {
+		t.Fatalf("want a failure naming deep, got %v\n%s", err, strings.Join(logs, "\n"))
+	}
+	if _, serr := os.Stat(filepath.Join(root, "runs", "r", "tool_failed", "timing.understudent-keywords.json")); serr != nil {
+		t.Errorf("the other system still ran: %v", serr)
 	}
 }

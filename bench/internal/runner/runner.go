@@ -303,6 +303,13 @@ func (c Config) dataset(ctx context.Context, name string) (err error) {
 		return err
 	}
 	c.Log("%s: stream of %d items", name, n)
+	// every system runs even when one fails; the dataset then fails with the list, so the harness exits non-zero
+	var failed []string
+	defer func() {
+		if err == nil && len(failed) > 0 {
+			err = fmt.Errorf("%s: %d system(s) failed: %s", name, len(failed), strings.Join(failed, ", "))
+		}
+	}()
 	for _, mode := range c.Modes {
 		for _, sys := range c.Systems {
 			t := c.runSystem(ctx, sys, mode, outDir, n)
@@ -314,6 +321,7 @@ func (c Config) dataset(ctx context.Context, name string) (err error) {
 				c.Log("%s %s: skipped (%s)", name, SystemName(sys, mode), t.Skipped)
 			case t.Error != "":
 				c.Log("%s %s: FAILED after %.1fs: %s (see %s.stderr.log)", name, SystemName(sys, mode), t.WallS, t.Error, SystemName(sys, mode))
+				failed = append(failed, SystemName(sys, mode))
 			default:
 				c.Log("%s %s: %.1fs", name, SystemName(sys, mode), t.WallS)
 			}
