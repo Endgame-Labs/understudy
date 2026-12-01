@@ -158,7 +158,7 @@ pub fn serve_config(bind: &str, lead_url: &str) -> Result<ServeConfig> {
     let mut c = ServeConfig::new(factory);
     c.bind = bind.to_string();
     c.mode = ServeMode::Serve;
-    c.routes = vec![Route { name: "demo".into(), pattern: "*".into(), url: lead_url.to_string(), bearer: None, chat: None, clef: None, tenant: None }];
+    c.routes = vec![Route { name: "demo".into(), pattern: "*".into(), url: lead_url.to_string(), bearer: None, chat: None, clef: None, tenant: None, decisions: false }];
     Ok(c)
 }
 

@@ -21,6 +21,7 @@ use crate::encoder::state_hash;
 use crate::chat::{self, ChatError, ChatSpec};
 use crate::clef::{self, ClefError, ClefSpec};
 use crate::config::{self, Config, LeadKind};
+use crate::decisions;
 use crate::lead::Lead;
 use crate::proxy::Proxy;
 use crate::question::{Question, hex};
@@ -89,15 +90,20 @@ pub struct ServeArgs {
     /// Repeatable. For an `account` or `base` in a file, use a `kind = "clef"` lead.
     #[arg(long = "clef-route", value_name = "MODEL")]
     pub clef_routes: Vec<String>,
+    /// An extra OpenAI Decisions route `MODEL=URL` (URL the lead's `/v1/decisions` endpoint): callers send native
+    /// Decisions requests to `POST /v1/decisions`, the bytes go to URL unchanged, and understudy learns from the ordered
+    /// answers. Repeatable. A `--route` or `--lead-url` whose URL ends in `/decisions` is a Decisions route too.
+    #[arg(long = "decisions-route", value_name = "MODEL=URL")]
+    pub decisions_routes: Vec<String>,
     /// Send `Authorization: Bearer $ENV` upstream for a route: `NAME_OR_MODEL=ENV_VAR` (the NAME is a lead's name in
     /// the config file). The key is read from the environment only, never from a file or argv; an unset variable is an
     /// error, and an empty one or `implicit` means no key. Without a key, the client's own `Authorization` header is
     /// forwarded (audits included).
     #[arg(long = "route-key-env", value_name = "ROUTE=ENV_VAR")]
     pub route_key_env: Vec<String>,
-    /// A catch-all System One lead for any model, such as `https://their-lead/v1/systemone`; needs no config file. Routes
-    /// from the config file and `--route` are tried first. The caller's `Authorization` header goes to it unless a route
-    /// key is set (`--route-key-env lead=VAR`).
+    /// A catch-all System One lead for any model, such as `https://their-lead/v1/systemone` (an OpenAI Decisions lead
+    /// when the path ends in `/decisions`); needs no config file. Routes from the config file and `--route` are tried
+    /// first. The caller's `Authorization` header goes to it unless a route key is set (`--route-key-env lead=VAR`).
     #[arg(long, value_name = "URL")]
     pub lead_url: Option<String>,
     /// Ignore the routes of the lead config file (use --route, --chat-route and --lead-url only).
@@ -205,6 +211,9 @@ pub struct Route {
     /// A hash of the request's tenant (`--tenant-header`; `tenant_id`), set per request: part of the namespace, so tenants
     /// never share learners. None for a configured route and for a request without the header.
     pub tenant: Option<String>,
+    /// An OpenAI Decisions route (`decisions.rs`): it takes `POST /v1/decisions` requests, whose bytes go to `url`
+    /// unchanged; learning reads them, and the lead's answers, through the Decisions translation.
+    pub decisions: bool,
 }
 
 impl Route {
@@ -315,11 +324,12 @@ pub fn routes_from_config(cfg: &Config) -> Result<Vec<Route>> {
         if e.kind == LeadKind::Clef {
             let spec = ClefSpec::resolve(Some(&e.url), e.account.as_deref());
             let bearer = bearer.or_else(|| e.key_env.is_none().then(clef_default_key).flatten());
-            out.push(Route { name: name.clone(), pattern, url: spec.display_url(), bearer, chat: None, clef: Some(spec), tenant: None });
+            out.push(Route { name: name.clone(), pattern, url: spec.display_url(), bearer, chat: None, clef: Some(spec), decisions: false, tenant: None });
             continue;
         }
         let chat = (e.kind == LeadKind::Chat).then(|| ChatSpec::from_entry(e));
-        out.push(Route { name: name.clone(), pattern, url: if chat.is_some() { chat::endpoint(&e.url) } else { e.url.clone() }, bearer, chat, clef: None, tenant: None });
+        let decisions = e.kind == LeadKind::Decisions || (e.kind == LeadKind::SystemOne && decisions::is_endpoint(&e.url));
+        out.push(Route { name: name.clone(), pattern, url: if chat.is_some() { chat::endpoint(&e.url) } else { e.url.clone() }, bearer, chat, clef: None, decisions, tenant: None });
     }
     Ok(out)
 }
@@ -344,22 +354,26 @@ impl ServeArgs {
         let mut routes = vec![];
         for r in &self.routes {
             let (pattern, url) = r.split_once('=').ok_or_else(|| anyhow!("--route wants MODEL=URL, got {r:?}"))?;
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: url.into(), bearer: None, chat: None, clef: None, tenant: None });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: url.into(), bearer: None, chat: None, clef: None, decisions: decisions::is_endpoint(url), tenant: None });
         }
         for r in &self.chat_routes {
             let (pattern, url) = r.split_once('=').ok_or_else(|| anyhow!("--chat-route wants MODEL=URL, got {r:?}"))?;
             let spec = ChatSpec::new(url);
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None, tenant: None });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None, decisions: false, tenant: None });
         }
         for pattern in &self.clef_routes {
             let spec = ClefSpec::resolve(None, None);
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.display_url(), bearer: clef_default_key(), chat: None, clef: Some(spec), tenant: None });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.display_url(), bearer: clef_default_key(), chat: None, clef: Some(spec), decisions: false, tenant: None });
+        }
+        for r in &self.decisions_routes {
+            let (pattern, url) = r.split_once('=').ok_or_else(|| anyhow!("--decisions-route wants MODEL=URL, got {r:?}"))?;
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: url.into(), bearer: None, chat: None, clef: None, decisions: true, tenant: None });
         }
         if !self.no_default_routes {
             routes.extend(routes_from_config(file)?);
         }
         if let Some(u) = &self.lead_url {
-            routes.push(Route { name: "lead".into(), pattern: "*".into(), url: u.clone(), bearer: None, chat: None, clef: None, tenant: None });
+            routes.push(Route { name: "lead".into(), pattern: "*".into(), url: u.clone(), bearer: None, chat: None, clef: None, decisions: decisions::is_endpoint(u), tenant: None });
         }
         for k in &self.route_key_env {
             let (which, var) = k.split_once('=').ok_or_else(|| anyhow!("--route-key-env wants ROUTE=ENV_VAR, got {k:?}"))?;
@@ -370,7 +384,7 @@ impl ServeArgs {
             bail!("route {}: a clef route needs the Cloudflare account id: set `account` in its lead config or ${}", r.name, clef::ACCOUNT_ENV);
         }
         if routes.is_empty() {
-            bail!("no routes: pass --lead-url URL (or --route MODEL=URL, or --chat-route), or define leads in the lead config file ($UNDERSTUDY_LEADS or ~/.config/understudy/leads.toml; see examples/leads.example.toml)");
+            bail!("no routes: pass --lead-url URL (or --route MODEL=URL, --chat-route, or --decisions-route), or define leads in the lead config file ($UNDERSTUDY_LEADS or ~/.config/understudy/leads.toml; see examples/leads.example.toml)");
         }
         let mut c = ServeConfig::new(factory);
         c.bind = self.bind.clone();
@@ -502,6 +516,9 @@ fn identity(route: &Route, model: &str) -> Value {
     }
     if route.clef.is_some() {
         cfg["clef"] = json!(true);
+    }
+    if route.decisions {
+        cfg["decisions"] = json!(true);
     }
     let config_hash = hex(&Sha256::digest(serde_json::to_string(&cfg).unwrap_or_default().as_bytes()))[..16].to_string();
     let mut id = json!({"route": route.name, "model": model, "upstream": url, "config_hash": config_hash});
@@ -1162,6 +1179,14 @@ fn usage_of(body: &[u8]) -> Value {
     serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("usage").cloned()).unwrap_or(Value::Null)
 }
 
+/// The request as the capture log records it: a Decisions request as the caller sent it, not its translation.
+fn captured_request(is_decisions: bool, parsed: &Value) -> Value {
+    match parsed.get(decisions::ORIGINAL) {
+        Some(orig) if is_decisions => orig.clone(),
+        _ => parsed.clone(),
+    }
+}
+
 fn bodies_json(raw: &[u8]) -> Value {
     serde_json::from_slice::<Value>(raw).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(raw).into_owned()))
 }
@@ -1185,13 +1210,14 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     };
     match (post, path.as_str()) {
         (false, "/status" | "/understudy/status") => return (json_reply(200, serde_json::to_vec_pretty(&status_json(sh)).unwrap(), "local"), None),
-        (true, "/v1/systemone" | "/systemone") => {}
-        (_, "/healthz" | "/status" | "/understudy/status" | "/v1/systemone" | "/systemone") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), GET /healthz and GET /status"), "error"), None),
+        (true, "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => {}
+        (_, "/healthz" | "/status" | "/understudy/status" | "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), POST /v1/decisions (alias /decisions), GET /healthz and GET /status"), "error"), None),
         _ => {
             sh.stats.rejected.fetch_add(1, Relaxed);
-            return (json_reply(404, error_body("not_found", "Understudy handles only /v1/systemone; this path is not forwarded"), "error"), None);
+            return (json_reply(404, error_body("not_found", "Understudy handles only /v1/systemone and /v1/decisions; this path is not forwarded"), "error"), None);
         }
     }
+    let decisions_api = path.ends_with("/decisions");
     sh.stats.requests.fetch_add(1, Relaxed);
     let mut client_headers = rq.headers.clone();
     // the listener key is Understudy's, never the lead's
@@ -1217,6 +1243,18 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         sh.stats.rejected.fetch_add(1, Relaxed);
         return (json_reply(400, error_body("unknown_model", &format!("no upstream is configured for model {model:?}")), "error"), None);
     };
+    // a Decisions request goes only to a Decisions lead, and a System One request only to a System One one
+    if decisions_api != route.decisions {
+        sh.stats.rejected.fetch_add(1, Relaxed);
+        let msg = if decisions_api {
+            format!("model {model:?} is routed to {:?}, a System One lead; POST /v1/decisions needs an OpenAI Decisions route (a lead URL ending in /decisions, --decisions-route, or kind = \"decisions\")", route.name)
+        } else {
+            format!("model {model:?} is routed to {:?}, an OpenAI Decisions lead; send Decisions requests to POST /v1/decisions", route.name)
+        };
+        return (json_reply(400, error_body("invalid_request", &msg), "error"), None);
+    }
+    // learning reads a Decisions request as the System One question set it means; the lead still gets the original bytes
+    let parsed = if route.decisions { decisions::to_systemone(&parsed) } else { parsed };
     if let (Some(d), true) = (decoded, route.chat.is_some() || route.clef.is_some()) {
         // a chat or clef route builds its own call from the decoded request
         raw = d;
@@ -1237,6 +1275,9 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     entry.insert("upstream".into(), json!(route.name));
     entry.insert("mode".into(), json!(mode.name()));
     entry.insert("request_bytes".into(), json!(raw.len()));
+    if route.decisions {
+        entry.insert("api".into(), json!("decisions"));
+    }
     if let Some(g) = &group {
         entry.insert("group".into(), json!(g));
     }
@@ -1288,7 +1329,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                         race_finish(&shf, route2, model2, rx, t_lead, parsed2, qi2, group2, served, rid, local_ms);
                         shf.active.fetch_sub(1, Relaxed);
                     });
-                    let sh2 = sh.clone();
+                    let (sh2, dec) = (sh.clone(), route.decisions);
                     let after = work(sh, Box::new(move || {
                         let sh = sh2;
                         entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
@@ -1299,7 +1340,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                         }).collect();
                         entry.insert("questions".into(), json!(qs));
                         if sh.cfg.capture_bodies {
-                            entry.insert("request".into(), (*parsed).clone());
+                            entry.insert("request".into(), captured_request(dec, &parsed));
                             entry.insert("response".into(), bodies_json(&body));
                         }
                         sh.log(entry);
@@ -1354,7 +1395,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                 }).collect();
                 entry.insert("questions".into(), json!(qs));
                 if sh.cfg.capture_bodies {
-                    entry.insert("request".into(), (*parsed).clone());
+                    entry.insert("request".into(), captured_request(route2.decisions, &parsed));
                     entry.insert("response".into(), bodies_json(&body));
                 }
                 sh.log(entry);
@@ -1417,11 +1458,14 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             Ok(b) => (b.into_owned(), None),
             Err(m) => (vec![], Some(m)),
         };
-        entry.insert("usage".into(), usage_of(&body));
+        // a Decisions lead's answers are read as the System One answers they mean; the capture log keeps the original
+        let learned = if route2.decisions && (200..300).contains(&status) { decisions::lead_answers(&parsed[decisions::ORIGINAL], &body) } else { None };
+        entry.insert("usage".into(), usage_of(learned.as_deref().unwrap_or(&body)));
         if sh.cfg.capture_bodies {
-            entry.insert("request".into(), (*parsed).clone());
+            entry.insert("request".into(), captured_request(route2.decisions, &parsed));
             entry.insert("response".into(), bodies_json(&body));
         }
+        let body = learned.unwrap_or(body);
         if mode == ServeMode::Forward {
             entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
             entry.insert("questions".into(), json!(basic_questions(&infos)));
@@ -1609,12 +1653,16 @@ fn try_local(sh: &Arc<Shared>, route: &Route, model: &str, req: &Value, infos: &
     for (i, &k) in infos.iter().zip(&at) {
         answers.insert(i.name.clone(), p.understudents[sis[k]].question.answer_object_normalized(preds[k].probs.as_ref()?).0);
     }
-    let body = serde_json::to_vec(&json!({
-        "model": model,
-        "answers": answers,
-        "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0},
-    }))
-    .ok()?;
+    let body = if route.decisions {
+        serde_json::to_vec(&decisions::local_response(model, req.get(decisions::ORIGINAL)?, &answers)?).ok()?
+    } else {
+        serde_json::to_vec(&json!({
+            "model": model,
+            "answers": answers,
+            "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0},
+        }))
+        .ok()?
+    };
     let out = at.iter().map(|&k| QPred { probs: preds[k].probs.clone(), eligible: preds[k].eligible, novel: preds[k].novel, demoted: preds[k].demoted, local: true, mode: preds[k].mode.clone(), readout: preds[k].readout.clone(), tier: preds[k].tier }).collect();
     let per = sis.iter().enumerate().map(|(k, &si)| { let key = p.understudents[si].key.clone(); ServedQ { fit_version: ns.core.version(&key), spec_hash: key, tier: preds[k].tier, label: label_of[k] } }).collect();
     let served = Served { per };
@@ -1666,6 +1714,7 @@ fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstr
                     return;
                 }
             };
+            let body = if route.decisions && (200..300).contains(&u.status) { decisions::lead_answers(&parsed[decisions::ORIGINAL], &body).unwrap_or(body) } else { body };
             entry.insert("usage".into(), usage_of(&body));
             match sh.find_namespace(&route, &model) {
                 Some(ns) => sh.enqueue(&ns, Job { entry, req: parsed, infos, status: u.status, body, group, served: Some(served) }),

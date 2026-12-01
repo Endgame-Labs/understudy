@@ -1,7 +1,7 @@
 # How it works
 
-Understudy sits in front of a lead decision model (Jev, Rune, or anything that speaks `POST /v1/systemone`). The caller
-changes only its base URL. For every distinct question the caller asks, Understudy keeps a small CPU model, the
+Understudy sits in front of a lead decision model (Jev, Rune, anything that speaks `POST /v1/systemone`, or the OpenAI
+Decisions API at `POST /v1/decisions`, read as System One internally). The caller changes only its base URL. For every distinct question the caller asks, Understudy keeps a small CPU model, the
 *understudent*, trains it on the lead's answers, and lets it answer locally only after statistics say it agrees with the
 lead often enough. Everything else goes to the lead, unchanged.
 

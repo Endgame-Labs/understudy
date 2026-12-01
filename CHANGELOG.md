@@ -6,6 +6,13 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `serve` takes OpenAI Decisions requests on `POST /v1/decisions` for a Decisions route (`--decisions-route MODEL=URL`, a
+  `kind = "decisions"` lead, or a route URL ending in `/decisions`). The request bytes go to the lead unchanged; learning
+  reads `predicate`, `choice`, and `score` questions and the ordered answers as System One, refusals and image requests are
+  never learned, and a request whose questions have all graduated is answered locally in the Decisions shape. (#25)
+
 ## [0.2.0] - 2026-12-01
 
 Try it in ten minutes: a built-in demo that needs no lead account, a getting-started page, and a production pilot recipe.

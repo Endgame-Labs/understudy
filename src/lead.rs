@@ -201,6 +201,7 @@ pub fn build(cfg: &dyn Fn() -> Result<Config>, f: &LeadFlags) -> Result<Box<dyn 
             spec.url(&model).map_err(|e| anyhow!("{e}"))?; // the account and model are checked now, not at the first call
             Box::new(Clef::new(spec, &model).with_key(key))
         }
+        LeadKind::Decisions => bail!("a decisions lead answers only `understudy serve`, whose callers send Decisions requests; judge, train, and replay ask System One questions"),
     })
 }
 

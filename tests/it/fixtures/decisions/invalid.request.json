@@ -1,0 +1,1 @@
+{"model":"gpt-6-luna","input":"Is this support ticket urgent?","questions":[{"type":"choice","name":"team","instructions":"Which team?","choices":[{"value":"billing"}]}]}

@@ -20,6 +20,9 @@ pub enum LeadKind {
     Chat,
     /// Cloudflare Workers AI Clef / Clef Flash: System One in, the reply unwrapped from Cloudflare's envelope (`clef.rs`).
     Clef,
+    /// The OpenAI Decisions API, `POST /v1/decisions` (`decisions.rs`): `serve` only, for callers that send Decisions
+    /// requests. A `systemone` lead whose URL ends in `/decisions` is one too.
+    Decisions,
 }
 
 impl LeadKind {
@@ -28,6 +31,7 @@ impl LeadKind {
             LeadKind::SystemOne => "systemone",
             LeadKind::Chat => "chat",
             LeadKind::Clef => "clef",
+            LeadKind::Decisions => "decisions",
         }
     }
 
@@ -36,7 +40,8 @@ impl LeadKind {
             "systemone" | "system_one" | "http" => Ok(LeadKind::SystemOne),
             "chat" => Ok(LeadKind::Chat),
             "clef" => Ok(LeadKind::Clef),
-            other => bail!("unknown lead kind {other:?}: systemone, chat or clef"),
+            "decisions" => Ok(LeadKind::Decisions),
+            other => bail!("unknown lead kind {other:?}: systemone, chat, clef, or decisions"),
         }
     }
 }

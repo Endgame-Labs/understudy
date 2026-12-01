@@ -5,6 +5,7 @@ mod auto;
 mod chat;
 mod clef;
 mod demo;
+mod decisions;
 mod designs;
 mod grouped;
 mod lazy_auto;

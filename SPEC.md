@@ -702,7 +702,9 @@ it learns from every forward and keeps auditing after graduation. Its state is a
 `understudy serve [--bind 127.0.0.1:8787] [--mode forward|shadow|serve|race] [--snapshot-dir DIR | --no-snapshots]
 [--capture FILE | --no-capture] [--capture-bodies] [--lead-url URL] [--no-model-download] [route flags] [understudent flags as judge]`
 is a `POST /v1/systemone` server (alias `POST /systemone`; also `GET /healthz` and `GET /status`) that a System One caller
-points at with only a base-URL change. Its decisions are non-streaming JSON; any other path gets a 404 ("Understudy handles only /v1/systemone; this path is not forwarded") and nothing is forwarded.
+points at with only a base-URL change, and a `POST /v1/decisions` server (alias `POST /decisions`) for the callers of an
+OpenAI Decisions route. Its decisions are non-streaming JSON; any other path gets a 404 ("Understudy handles only
+/v1/systemone and /v1/decisions; this path is not forwarded") and nothing is forwarded.
 
 **Defaults.** `--understudent` defaults to `auto` here (`deep` for the other commands). `--snapshot-dir` defaults to
 `understudy-snapshots` in the working directory, and a restart reloads it in any `--mode`; `--no-snapshots` keeps learning in
@@ -727,7 +729,28 @@ replaces the request's in the chat call when set; a chat endpoint's error status
 adapter's System One answer (not the endpoint's bytes). A **clef route** (a `kind = "clef"` lead, or `--clef-route`) is the same
 for Clef: the request body goes to Cloudflare as it is and the response body is the envelope's `result` (status 200); `success: false` or a
 non-empty `errors` on a 2xx is a 502, and a non-2xx keeps Cloudflare's status and `Retry-After`, with a JSON error body carrying
-Cloudflare's messages. The route's URL shows `<account_id>`. A route's chat settings are part of its namespace identity. An unknown model or a
+Cloudflare's messages. The route's URL shows `<account_id>`. A **Decisions route** (a `kind = "decisions"` lead,
+`--decisions-route MODEL=URL`, or a `--route`, `--lead-url`, or `systemone` lead whose URL path ends in `/decisions`) takes
+`POST /v1/decisions` requests (`src/decisions.rs`); a Decisions request to any other route, and a System One request to a
+Decisions route, is a 400 `invalid_request`, not forwarded. The request bytes go upstream unchanged and the response comes back
+unchanged. For learning, `decisions::to_systemone` reads the request as System One: `predicate` is `noul` (no criteria),
+`choice` is `choice` with criteria `{value: description}` (a boolean value is the key `"true"`/`"false"`), `score` is `score`
+with the `levels` array as criteria; instructions given as parts are their texts (and `input_json` data as compact JSON) joined
+with newlines; an unnamed question is named `#<index>`. The state is `input` normalized: a string as is; messages as
+`{role, content}` with content a string, the one part's value, or the list of part values (text, `input_json` data,
+`{"refusal"}`); tool calls as `{type, name, arguments|input[, namespace]}` and outputs as `{type, output}`, with call ids, item
+ids, statuses, phases, `detail`, and cache breakpoints dropped; a list of one user message is its content. An `input_image`
+part, or an unknown item or part type, in `input` makes every question opaque (no state); one in a question's instructions, a
+duplicate choice value, or a malformed question makes that question opaque. `decisions::lead_answers` reads a 2xx response's
+ordered `answers` back by position (one per question, with the question's `name`, `null` when unnamed) or else by name:
+`probability` to `noul`, `[{value, probability}]` to `probabilities` (all classes present, else the label only), a score's
+`[{value, label, probability}]` to `probabilities` (else the level nearest `score`); refusals and answers of another type teach
+nothing. A local answer (`decisions::local_response`) is the Decisions shape: `{model, answers: [...], usage}` in question
+order, with `name` (`null` when unnamed), `probability` for a predicate, `choice` (typed as in the request),
+`probabilities: [{value, probability}]` in `choices` order and `confidence` for a choice, `score`,
+`probabilities: [{value, label, probability}]` and `confidence` for a score, and zero usage with `input_tokens_details`,
+`output_tokens_details`, and `total_tokens`. A route's chat settings, and whether it is a Decisions route, are part of its
+namespace identity. An unknown model or a
 body that is not a JSON object with a string `model` gets a 400 (`unknown_model` / `invalid_request`). A request body with
 `Content-Encoding: zstd` (the TypeSafe SDK compresses bodies of 1 KiB or more) is decoded to be read; the upstream still gets
 the original bytes and header. Another coding is a 400.
@@ -831,11 +854,13 @@ forwarded as is, never learned, and any request containing one is forwarded whol
 
 **Capture log** (`--capture`, default `understudy-capture.jsonl`; JSONL, one line per request, plus `kind:"audit"` lines; the helper threads write them after the responses go out, so their order is not the requests' order):
 `ts`, `kind`, `model`, `upstream`, `mode`, `routed` (`local`/`lead`), `status`, `latency_ms` (to the response), `upstream_ms`,
-`usage` (the upstream's, zeros for local), `request_bytes`, `state_sha`, `learning` (`learned`, `dropped`, or why not),
+`usage` (the upstream's, zeros for local; a Decisions lead's as `input_tokens`, `cached_input_tokens`, `output_tokens`),
+`request_bytes`, `state_sha`, `api` (`decisions` on a Decisions route's request lines), `learning` (`learned`, `dropped`, or why not),
 `refits`, and `questions`: per question `name`, `spec_hash`, `type`, `opaque`, `lead` (the lead's option), the understudent's
 `understudent` (`label`, `probs`, `eligible`, `novel`, `demoted`, `would_answer_local`, `mode`, `readout`), `agree`, and the
 learner's `learner_state` and `examples`. `--capture-bodies` adds the full parsed `request` and `response` (off by default;
-use it to build replay datasets, and mind what the states contain).
+use it to build replay datasets, and mind what the states contain; a Decisions route logs the request and response as sent
+and received).
 
 In `race` mode each request line adds `race_id`, `local_ms` (the local computation's time, null when the lead answered
 before it finished) and `lead_ms` (the lead call's time; null on a local line, whose lead call is on the audit line).

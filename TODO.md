@@ -48,7 +48,7 @@ public repository under the MIT license. Nothing is published by automation.
 - [ ] **Fix: encoder options without weights.** `auto` with `--layers`, `--attn-layer`, or `--readout` and no encoder weights fails validation (`src/main.rs` ~585-599): the namespace stores a permanent error and never reaches the upgrade. Validate against the full candidate set and keep the options for the encoder tiers. The default (no encoder options) is not affected.
 
 - [ ] **Lead adapters** (see [docs/leads](docs/leads/README.md)).
-  - OpenAI Decisions (and Fireworks' `/decisions`): translate System One to `input` + ordered `questions` (`predicate`, `choice` with `choices`, `score` with `levels`) and the array answers back.
+  - OpenAI Decisions: verify the adapter live through `serve` (shadow mode, synthetic inputs) and against Fireworks' `/inference/v1/decisions`.
   - Jev Box and image answers through `serve`: verify the header and `assets` pass-through live.
 - [ ] **Pass-through of unknown paths** (streaming-safe, origin-form targets only, authority pinned, bounded state).
 - [ ] **Live challengers in `auto`.**

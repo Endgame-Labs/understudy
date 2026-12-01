@@ -34,6 +34,14 @@ route = "clef*"                          # serve: clef, clef-flash and @cf/cloud
 # account = "<account_id>"               # default: $CLOUDFLARE_ACCOUNT_ID
 # key_env = "CLOUDFLARE_API_TOKEN"       # the default for a clef lead; omit to forward the caller's Authorization
 
+# An OpenAI Decisions lead, for `understudy serve` only: callers send native requests to POST /v1/decisions, which go
+# to the lead unchanged; learning reads the ordered answers (see docs/leads/openai-decisions.md).
+# [leads.openai]
+# kind = "decisions"
+# url = "https://api.openai.com/v1/decisions"
+# model = "gpt-6-luna"
+# key_env = "OPENAI_API_KEY"
+
 # The chat LLM that writes the `rules` understudent's rules (default: Fireworks' public API, key in $FIREWORKS_API_KEY).
 # [rules]
 # url = "https://api.fireworks.ai/inference/v1/chat/completions"

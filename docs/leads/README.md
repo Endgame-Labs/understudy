@@ -8,14 +8,14 @@ caller sets, the `understudy serve` command, how auth passes through, which ques
 | TypeSafe **Jev** | [typesafe-jev.md](typesafe-jev.md) | works today (text questions); Box/image answers not tested end to end |
 | Fireworks **Rune** | [fireworks-rune.md](fireworks-rune.md) | works today |
 | Cloudflare **Clef** / **Clef Flash** | [cloudflare-clef.md](cloudflare-clef.md) | works today (`noul`, `choice`); the adapter unwraps Cloudflare's envelope |
-| OpenAI **Decisions** (`gpt-6-luna`) | [openai-decisions.md](openai-decisions.md) | planned: a different request and response shape |
+| OpenAI **Decisions** (`gpt-6-luna`) | [openai-decisions.md](openai-decisions.md) | works today: callers send `POST /v1/decisions`; tested against a fake endpoint with responses recorded from the real API |
 
 "Works today" means a few real calls went through `understudy serve` and came back as System One, on the date on each page. It
 does not mean a benchmark; see [benchmarks](../benchmarks.md) for those.
 
 ## Caller rule
 
-Understudy answers one thing: the decision call. **Never change a global base URL** (`OPENAI_BASE_URL`, a global Fireworks or
+Understudy answers one thing: the decision call (`/v1/systemone`, or `/v1/decisions` for the OpenAI Decisions lead). **Never change a global base URL** (`OPENAI_BASE_URL`, a global Fireworks or
 Cloudflare base URL) to point at Understudy: chat, embeddings, images, and everything else would go through it too, and it
 answers none of them. Make a separate client used only for decision calls, with its `base_url` set in code. Only the TypeSafe
 SDK is different, because TypeSafe's API is the decision model.

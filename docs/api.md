@@ -1,7 +1,8 @@
 # API
 
 `understudy serve` is a `POST /v1/systemone` server (alias `POST /systemone`, plus `GET /healthz` and `GET /status`). A
-System One caller switches to it by changing only its base URL. It speaks HTTP/1.1 and is meant for a local client on loopback
+System One caller switches to it by changing only its base URL. In front of an OpenAI Decisions lead it also takes
+`POST /v1/decisions` (alias `/decisions`) in the Decisions shape ([Decisions lead adapter](#decisions-lead-adapter)). It speaks HTTP/1.1 and is meant for a local client on loopback
 (no TLS). Any other path gets a 404; nothing is forwarded.
 
 - [Starting it](#running)
@@ -38,7 +39,7 @@ understudy serve --lead-url https://your-lead.example.com/v1/systemone --mode fo
 `--lead-url URL` is a catch-all route: every request goes to that lead whatever its `model`, and no config file is needed.
 Otherwise requests are routed by their `model`, to the leads of your [lead config file](#config-file) (a lead's `route` is the
 model pattern it answers, else its `model`), which are tried before `--lead-url`. Add routes with `--route MODEL=URL` (a System One endpoint) or
-`--chat-route MODEL=URL` (an OpenAI-compatible chat endpoint) or `--clef-route MODEL` (a [Cloudflare Clef](leads/cloudflare-clef.md) route; the URL is built from `$CLOUDFLARE_ACCOUNT_ID`); the model is exact, or a prefix ending in `*`. Ignore the config
+`--chat-route MODEL=URL` (an OpenAI-compatible chat endpoint) or `--clef-route MODEL` (a [Cloudflare Clef](leads/cloudflare-clef.md) route; the URL is built from `$CLOUDFLARE_ACCOUNT_ID`) or `--decisions-route MODEL=URL` (an [OpenAI Decisions](leads/openai-decisions.md) endpoint); the model is exact, or a prefix ending in `*`. A `--route` or `--lead-url` whose URL path ends in `/decisions` is a Decisions route too. Ignore the config
 with `--no-default-routes`, and send a bearer key for a route from the environment with `--route-key-env ROUTE=ENV_VAR` (the
 `--lead-url` route is named `lead`). Without a configured key, the client's own `Authorization` header is forwarded to the lead,
 on every forwarded request and on every background audit. An unset key variable (`--route-key-env` or a lead's `key_env`) stops
@@ -77,13 +78,15 @@ names it). `EG2_MODEL_DIR` overrides both and is not hash-checked, so loading st
 ## Leads
 
 A **lead** is the decision model Understudy sits in front of. Understudy itself speaks System One everywhere (`judge`, replay,
-`serve`); a lead is whatever can answer that.
+`serve`); a lead is whatever can answer that. The one exception is the `decisions` kind: its `serve` callers send OpenAI
+Decisions requests, which Understudy reads as System One internally.
 
 | kind | what it is | status |
 |---|---|---|
 | `systemone` (default) | An endpoint taking `{model, questions, state}` and returning `{answers}`, such as Jev or Rune. Native: the request and response are used as they are. | works today; every benchmark used it |
 | `chat` | An OpenAI-compatible `POST /chat/completions` endpoint, driven by the adapter below. | works today; tested against a fake endpoint and a live one; not benchmarked |
 | `clef` | Cloudflare Workers AI Clef and Clef Flash: a System One body in, the reply unwrapped from Cloudflare's envelope. See [Cloudflare Clef](leads/cloudflare-clef.md). | works today; tested live on 2026-11-02 |
+| `decisions` | The OpenAI Decisions API, `POST /v1/decisions`, for callers that send Decisions requests; `serve` only. See [OpenAI Decisions](leads/openai-decisions.md). | works today; tested against a fake endpoint with responses recorded on 2026-12-01 |
 | replay | `--replay-lead stream.jsonl`: recorded answers by id, offline. | works today |
 
 ### Config file
@@ -114,6 +117,12 @@ route = "clef*"                                   # serve: clef, clef-flash and 
 # url = "https://api.cloudflare.com"              # the API base (default; or $CLOUDFLARE_API_BASE); optional for this kind
 # account = "<account_id>"                        # default: $CLOUDFLARE_ACCOUNT_ID
 # key_env = "CLOUDFLARE_API_TOKEN"                # the default for a clef lead
+
+[leads.openai]
+kind = "decisions"                                # serve only: callers send POST /v1/decisions
+url = "https://api.openai.com/v1/decisions"
+model = "gpt-6-luna"
+key_env = "OPENAI_API_KEY"
 
 [rules]                                   # the chat LLM of the `rules` design (default: Fireworks' public API)
 model = "example-chat-model"
@@ -243,6 +252,18 @@ an `errors` entry per failed question (above). Understudy learns from the answer
 example and no local answer is made up for it. When every question fails, the first question's failure is the response: a chat
 endpoint's error status and body are relayed unchanged (a 429 stays a 429, with its `Retry-After`), and a reply with no readable
 answer is a 502 `bad_gateway`. At most 8 questions of one request run at once, and a chat response over `--max-response-mib` is a 502 `upstream_response_too_large`, as for a System One route.
+
+### Decisions lead adapter
+
+A Decisions route (a `kind = "decisions"` lead, `--decisions-route`, or a route URL ending in `/decisions`) takes native
+OpenAI Decisions requests on `POST /v1/decisions`. The request bytes go to the lead unchanged and the lead's response comes back
+unchanged. For learning, the request is read as System One: `predicate` is `noul`, `choice` with `choices` is `choice`,
+`score` with `levels` is `score`, and `input` becomes the state; the ordered answers are read back by question (`refusal`
+answers teach nothing). A request whose questions have all graduated is answered locally in the Decisions shape: an ordered
+`answers` array (`probability` for a predicate, `probabilities: [{value, probability}]` for a choice or score), zero `usage`, and
+`x-understudy: local`. An `input_image` part makes a request (or, in a question's instructions, that question) opaque:
+forwarded and never learned. A Decisions request to a System One route, or a System One request to a Decisions route, is a 400
+`invalid_request`. The mapping, the state rules, and the limitations are in [OpenAI Decisions](leads/openai-decisions.md).
 
 ## Request and response
 
@@ -407,9 +428,9 @@ request where some questions were answered: it is a 200 whose `errors` object li
 | 502, `upstream_unreachable` | a transport failure (connection refused, reset); `x-understudy: error`; callers should treat it as retryable |
 | 504, `upstream_unreachable` | the upstream timed out (`--timeout-secs`, default 120) |
 | 502, `upstream_response_too_large` | the upstream response was over `--max-response-mib` (default 256); never truncated |
-| 400, `invalid_request` | the body is not a JSON object with a string `model` |
+| 400, `invalid_request` | the body is not a JSON object with a string `model`, or a Decisions request went to a System One route (or a System One request to a Decisions route) |
 | 400, `unknown_model` | no route matches the model |
-| 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `GET /healthz`, and `GET /status`; nothing is forwarded |
+| 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `POST /v1/decisions` (alias `/decisions`), `GET /healthz`, and `GET /status`; nothing is forwarded |
 | 400/408/413/431/501/505, `bad_request` | the request's own HTTP framing was refused (see [limits](#limits)) |
 | 503, `too_many_connections` | over `--max-conns`; carries `Retry-After: 1` |
 
@@ -446,8 +467,8 @@ answer went out is only logged; with no local answer, errors pass through unchan
 
 | flag | default | meaning |
 |---|---|---|
-| `--lead-url URL` | none | a catch-all System One lead for any model (the route is named `lead`); the caller's `Authorization` goes to it unless `--route-key-env lead=VAR` is set |
-| `--route`, `--chat-route`, `--clef-route`, `--route-key-env`, `--no-default-routes` | none | more routes, and their keys ([above](#running)) |
+| `--lead-url URL` | none | a catch-all lead for any model (the route is named `lead`): System One, or OpenAI Decisions when the URL path ends in `/decisions`; the caller's `Authorization` goes to it unless `--route-key-env lead=VAR` is set |
+| `--route`, `--chat-route`, `--clef-route`, `--decisions-route`, `--route-key-env`, `--no-default-routes` | none | more routes, and their keys ([above](#running)) |
 | `--bind` | `127.0.0.1:8787` | listen address |
 | `--mode` | `serve` | `forward`, `shadow`, `serve`, or `race` (above) |
 | `--snapshot-dir DIR` | `understudy-snapshots` | persist each namespace's learners under `DIR/<upstream>__<model>-<hash>`; at startup, each snapshot whose recorded route, model, upstream, and route configuration match the current routes is loaded in the background (up to `--max-namespaces`), so in `serve` mode its graduated questions are answered locally even while the lead is down; any other loads on the model's first successful lead response |
@@ -544,14 +565,15 @@ and coverage, and audit window from a saved snapshot, without loading the model.
 | `status` | the status the caller received |
 | `latency_ms` | time to the response; `upstream_ms` is the upstream's share (null for local) |
 | `usage` | the upstream's usage, zeros for local |
-| `request_bytes`, `state_sha` | request size and a hash of the state |
+| `request_bytes`, `state_sha` | request size and a hash of the state (for a Decisions request, the state its `input` maps to) |
+| `api` | `decisions` on a request line of a Decisions route (absent for System One) |
 | `learning` | `learned`, `dropped`, or why not (for example `not learned: the lead did not answer 2xx`, `forward-only: --max-namespaces reached`) |
 | `refits` | any refits this request triggered: question, seconds, `n`, `mode`, `cv_agreement`, `cv_coverage` |
 | `questions[]` | per question: `name`, `spec_hash`, `type`, `opaque`, `lead` (the lead's option), `understudent` (its `label`, `probs`, `eligible`, `novel`, `demoted`, `would_answer_local`, `mode`, `readout`), `agree`, `learner_state`, `examples` |
 | `kind: "audit"`, `race_id` | `race` mode, after a local answer: the lead's late response, with `lead_ms` and per question `served`, `lead`, and `agree` (the audit's agreement) |
 | `served` | on audits: the label that was served, the version of that question's fits when it served (`fit_version`), and whether the audit was counted (`stale` when that question refit, or the encoder designs joined, before the lead answered; a refit of another question does not make it stale) |
 | `group` | present when `x-understudy-group` was sent |
-| `request`, `response` | the parsed bodies, only with `--capture-bodies` |
+| `request`, `response` | the parsed bodies, only with `--capture-bodies` (a Decisions request and response as sent and received) |
 
 ## Limits
 

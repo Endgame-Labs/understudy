@@ -272,7 +272,8 @@ struct LeadOpts {
     lead_url: Option<String>,
     #[arg(long)]
     lead_model: Option<String>,
-    /// What the lead speaks: systemone, chat or clef [default: the preset's, else systemone].
+    /// What the lead speaks: systemone, chat, or clef [default: the preset's, else systemone]. (A decisions lead works
+    /// with `serve` only.)
     #[arg(long, value_parser = LeadKind::parse)]
     lead_kind: Option<LeadKind>,
     /// Send `Authorization: Bearer $VAR` to the lead, VAR being the name of an environment variable (the key is
