@@ -18,6 +18,12 @@ answers, and answers graduated questions locally in the Decisions shape.
   reads `predicate`, `choice`, and `score` questions and the ordered answers as System One, refusals and image requests are
   never learned, and a request whose questions have all graduated is answered locally in the Decisions shape. (#25)
 
+### Changed
+
+- A System One request (`POST /v1/systemone`) whose model is routed to a Decisions lead, or a Decisions request routed to a
+  System One lead, gets a 400 `invalid_request` that names the route, and is not forwarded. Before, a System One body sent to
+  a lead URL ending in `/decisions` went upstream and failed there with `Missing required parameter: 'input'`. (#25)
+
 ## [0.2.0] - 2026-12-01
 
 Try it in ten minutes: a built-in demo that needs no lead account, a getting-started page, and a production pilot recipe.
