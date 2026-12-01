@@ -2,7 +2,7 @@
 
 ## Build
 
-Requirements: Rust 1.88 or newer, and Go 1.24 or newer for the benchmark harness.
+Requirements: Rust 1.89 or newer (the `rust-version` in `Cargo.toml`; the vendored encoder uses AVX-512 intrinsics stabilized in 1.89), and Go 1.24 or newer for the benchmark harness.
 
 ```bash
 cargo build --release                                   # target/release/understudy

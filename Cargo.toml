@@ -2,7 +2,7 @@
 name = "understudy"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/endgame-labs/understudy"
 description = "A drop-in, CPU-only proxy for System One decision models that learns per-question understudents from the lead's answers"

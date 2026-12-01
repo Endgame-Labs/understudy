@@ -13,6 +13,8 @@ accurate the benchmark results are against the ground truth, not only against th
 
 ### Fixed
 
+- The declared minimum Rust version is 1.89, in `Cargo.toml`, the vendored encoder, and `CONTRIBUTING.md`. 1.88 never
+  built: the encoder's AVX-512 intrinsics were stabilized in 1.89. (#14)
 - The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use
   instead) is gone, and an unused variable in a test is removed. (#31)
 - The release workflow retries the download of its build tool (`dist`). A transient download failure stopped the first
