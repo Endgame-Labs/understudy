@@ -436,9 +436,8 @@ fn partial_answers_teach_only_the_questions_they_answer() {
     let srv = start(c).unwrap();
     teach(&srv, 60, 9, &mixed());
     let n = examples(&srv);
-    assert_eq!(n.len(), 3);
-    assert!(n[0] >= 40 && n[2] == n[0], "the named questions are matched by name and learned: {n:?}");
-    assert_eq!(n[1], 0, "the unanswered question learns nothing: {n:?}");
+    assert_eq!(n.len(), 2, "the unanswered question gets no learner (#56): {n:?}");
+    assert!(n[0] >= 40 && n[1] == n[0], "the named questions are matched by name and learned: {n:?}");
     // a request whose question set has an unanswered member is never answered locally
     let calls = up.calls();
     assert_eq!(post(&srv, &request(json!("ok ok ok alpha"), mixed())).h("x-understudy"), Some("lead"));
@@ -631,9 +630,8 @@ fn refusals_are_not_learned() {
     ]);
     teach(&srv, 50, 7, &qs);
     let l = learners(&srv);
-    assert_eq!(l.len(), 2, "{l:?}");
+    assert_eq!(l.len(), 1, "the refused question gets no learner (#56): {l:?}");
     assert!(l[0].1 >= 40, "the answered question learns: {l:?}");
-    assert_eq!(l[1].1, 0, "the refused question learns none");
 }
 
 #[test]

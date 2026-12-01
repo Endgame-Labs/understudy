@@ -1610,22 +1610,27 @@ fn a_full_post_queue_drops_and_counts_and_never_runs_work_on_the_connection() {
         assert_eq!(out.status, 200, "request {i}");
     }
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}: responses wait for no post-response work", t.elapsed());
-    assert!(srv.status()["post_dropped"].as_u64().unwrap() > 0, "{}", srv.status());
-    // let the helpers finish so the server can stop
-    let stop = Arc::new(AtomicBool::new(false));
-    let s2 = stop.clone();
+    let dropped = srv.status()["post_dropped"].as_u64().unwrap();
+    assert!(dropped > 0, "{}", srv.status());
+    // let the helpers finish so the server can stop; everything it wrote is read up to an end marker sent after it
     let drain = std::thread::spawn(move || {
         let mut k = keep;
-        let mut b = vec![0u8; 1 << 16];
-        while !s2.load(Ordering::SeqCst) {
-            let _ = k.read(&mut b);
+        let (mut b, mut got) = (vec![0u8; 1 << 16], vec![]);
+        while !got.ends_with(b"#END\n") {
+            let n = k.read(&mut b).unwrap();
+            got.extend_from_slice(&b[..n]);
         }
+        got
     });
     drop(srv);
-    stop.store(true, Ordering::SeqCst);
     let mut w = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
-    let _ = w.write_all(b"\n");
-    let _ = drain.join();
+    w.write_all(b"#END\n").unwrap();
+    let got = drain.join().unwrap();
+    // #55: the log says how many requests have no line, and every other request has one
+    let lines: Vec<Value> = String::from_utf8(got).unwrap().lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).unwrap()).collect();
+    let noted: u64 = lines.iter().filter(|l| l["kind"] == "dropped").map(|l| l["requests"].as_u64().unwrap()).sum();
+    let logged = lines.iter().filter(|l| l["kind"] == "request").count() as u64;
+    assert_eq!((noted, logged), (dropped, 30 - dropped));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1822,11 +1827,10 @@ fn a_chat_route_answers_the_other_questions_when_one_answer_is_unusable() {
     assert!(v["errors"]["broken"]["message"].as_str().unwrap().contains("unusable"));
     assert_eq!(v["errors"].as_object().unwrap().len(), 1);
     assert_eq!(up.calls(), 3);
-    // the answered questions are learned; the failed one gets a learner with no example
+    // the answered questions are learned; the failed one gets no learner (#56)
     assert!(srv.wait_idle(Duration::from_secs(10)));
-    let mut ex: Vec<usize> = learners(&srv, "chat", "chatm-1").iter().map(|l| l.2).collect();
-    ex.sort();
-    assert_eq!(ex, [0, 1, 1]);
+    let ex: Vec<usize> = learners(&srv, "chat", "chatm-1").iter().map(|l| l.2).collect();
+    assert_eq!(ex, [1, 1]);
 }
 
 #[test]
@@ -2866,5 +2870,121 @@ fn require_approval_serves_only_approved_questions_and_a_bad_reload_keeps_the_ru
     assert!(start(c).is_err());
     // the flags: --require-approval needs --question-policy
     assert!(Wrap::try_parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-approval"]).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// #55
+
+#[test]
+fn rejected_requests_get_a_capture_line() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let dir = tmp("rejected");
+    let log = dir.join("cap.jsonl");
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.capture = Some(log.clone());
+    c.listener_key = Some("listener-secret".into());
+    let srv = start(c).unwrap();
+    let ag = agent();
+    let key = [("x-understudy-key", "listener-secret")];
+    assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "s", spec()), &[]).status, 401);
+    assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", b"not json", &key).status, 400);
+    assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request("gpt-nope", "s", spec()), &key).status, 400);
+    assert_eq!(post_with(&ag, srv.addr, "/nope", b"{}", &key).status, 404);
+    assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "an error", spec()), &key).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    drop(srv);
+    let lines = capture_lines(&log);
+    let mut rejected: Vec<(u64, String, String, Value)> = lines
+        .iter()
+        .filter(|l| l["kind"] == "rejected")
+        .map(|l| (l["status"].as_u64().unwrap(), l["error"].as_str().unwrap().into(), l["path"].as_str().unwrap().into(), l["model"].clone()))
+        .collect();
+    rejected.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    assert_eq!(rejected, vec![
+        (400, "invalid_request".into(), "/v1/systemone".into(), Value::Null),
+        (400, "unknown_model".into(), "/v1/systemone".into(), json!("gpt-nope")),
+        (401, "unauthorized".into(), "/v1/systemone".into(), Value::Null),
+        (404, "not_found".into(), "/nope".into(), Value::Null),
+    ]);
+    assert_eq!(lines.iter().filter(|l| l["kind"] == "request").count(), 1);
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("listener-secret"), "the listener key is never logged");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// #56
+
+#[test]
+fn failed_and_partial_lead_answers_take_no_learner_slot() {
+    let o = oracle(true, Duration::ZERO);
+    let up = Fake::start(Arc::new(move |s: &Seen| {
+        let v: Value = serde_json::from_slice(&s.body).unwrap();
+        match v["state"].as_str().unwrap() {
+            "fail" => reply(503, &[("content-type", "application/json")], r#"{"error":"busy"}"#),
+            "partial" => reply(200, &[("content-type", "application/json")], r#"{"model":"m","answers":{}}"#),
+            "unreadable" => reply(200, &[("content-type", "application/json")], r#"{"model":"m","answers":{"decision":{"type":"choice","choice":"nowhere"}}}"#),
+            _ => o(s),
+        }
+    }));
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.max_learners = 2;
+    let srv = start(c).unwrap();
+    let q = |i: usize| json!({"decision": choice(&format!("Which way {i}?"), &[("a", "x"), ("b", "y")])});
+    assert_eq!(post(srv.addr, &request(RUNE, "an error", q(0))).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    for (i, state) in ["fail", "fail", "partial", "unreadable", "fail"].iter().enumerate() {
+        post(srv.addr, &request(RUNE, state, q(i + 1)));
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+    }
+    assert_eq!(learners(&srv, "rune", RUNE).len(), 1, "no learner without a readable lead answer");
+    assert_eq!(post(srv.addr, &request(RUNE, "an error", q(9))).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let l = learners(&srv, "rune", RUNE);
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(l.iter().all(|(_, _, n)| *n == 1), "{l:?}");
+    assert_eq!(srv.status()["learners_refused"], 0);
+}
+
+// #57
+
+#[test]
+fn a_failed_snapshot_save_is_retried_without_new_traffic() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let dir = tmp("savefail");
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.snapshot_dir = Some(dir.join("p"));
+    c.save_every = 1;
+    let srv = start(c).unwrap();
+    assert_eq!(post(srv.addr, &request(RUNE, "an error", spec())).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    // the save follows the learning job, so it can land just after the server looks idle
+    let t = Instant::now();
+    let snap = loop {
+        let found = std::fs::read_dir(dir.join("p")).ok().and_then(|mut d| d.next()).map(|e| e.unwrap().path().join("snapshot.json")).filter(|p| p.is_file());
+        if let Some(p) = found {
+            break p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no first snapshot");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let first = std::fs::read(&snap).unwrap();
+    // a directory where the snapshot goes: the save cannot rename its new file into place
+    std::fs::remove_file(&snap).unwrap();
+    std::fs::create_dir(&snap).unwrap();
+    assert_eq!(post(srv.addr, &request(RUNE, "all fine", spec())).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let t = Instant::now();
+    while srv.status()["snapshot_errors"].as_u64() == Some(0) && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(srv.status()["snapshot_errors"].as_u64().unwrap() >= 1, "{}", srv.status());
+    // the disk recovers; with no request since, the idle tick saves what was learned
+    std::fs::remove_dir(&snap).unwrap();
+    let t = Instant::now();
+    while !snap.is_file() && t.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(snap.is_file(), "the failed save was retried");
+    assert_ne!(std::fs::read(&snap).unwrap(), first, "with the second example");
+    drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }

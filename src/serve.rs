@@ -510,6 +510,8 @@ struct Stats {
     local_unverified: AtomicU64,
     /// Learners that entered the demoted state (`understudy_demotions_total`).
     demotions: AtomicU64,
+    /// Snapshot saves that failed (each is retried at the next save point, and at shutdown).
+    snapshot_errors: AtomicU64,
 }
 
 /// What the stash lead answers: the upstream's answers for the request being learned, by learner name.
@@ -713,6 +715,9 @@ struct Shared {
     /// Post-response work (queueing, capture logging) handed to a couple of helper threads, so a client reusing its
     /// connection never waits for it.
     post: Mutex<Option<SyncSender<After>>>,
+    /// Requests whose post-response work was dropped (so their capture line was never written), not yet noted in the
+    /// capture log by a `kind: "dropped"` record.
+    unlogged: AtomicU64,
     /// Post-response work not yet finished.
     active: Arc<AtomicUsize>,
     /// Callers whose credentials the lead accepted, and when: a hash of route, model, tenant, and `Authorization` value.
@@ -745,7 +750,25 @@ fn same_secret(a: &str, b: &str) -> bool {
 impl Shared {
     fn log(&self, entry: Map<String, Value>) {
         let Some(log) = &self.log else { return };
+        self.log_dropped();
         let mut line = serde_json::to_vec(&Value::Object(entry)).unwrap_or_default();
+        line.push(b'\n');
+        if log.write_line(&line).is_err() {
+            eprintln!("understudy: capture log write failed");
+        }
+    }
+
+    /// Note in the capture log how many requests lost their capture line to a full post-response queue since the last
+    /// note: one `kind: "dropped"` record, written before the next record (and at shutdown), so the log says where it
+    /// has gaps. It runs on helper and worker threads only, never on a connection's.
+    fn log_dropped(&self) {
+        let Some(log) = &self.log else { return };
+        let n = self.unlogged.swap(0, Relaxed);
+        if n == 0 {
+            return;
+        }
+        let rec = json!({"ts": iso_now(), "kind": "dropped", "requests": n, "reason": "the post-response queue was full: these requests have no capture line and taught nothing"});
+        let mut line = serde_json::to_vec(&rec).unwrap_or_default();
         line.push(b'\n');
         if log.write_line(&line).is_err() {
             eprintln!("understudy: capture log write failed");
@@ -767,6 +790,7 @@ impl Shared {
         if !sent {
             self.active.fetch_sub(1, Relaxed);
             self.stats.post_dropped.fetch_add(1, Relaxed);
+            self.unlogged.fetch_add(1, Relaxed);
         }
     }
 
@@ -1304,6 +1328,34 @@ fn bodies_json(raw: &[u8]) -> Value {
 type After = http::After;
 type Handled = (http::Response, Option<After>);
 
+/// A request Understudy refused before any lead call (no listener key, an unknown path or model, a bad body, a tenant
+/// header problem): the response, and its capture line (`kind: "rejected"`) written after it, like any other request's.
+fn rejected(sh: &Arc<Shared>, path: &str, model: Option<&str>, status: u16, kind: &str, message: &str) -> Handled {
+    let mut r = json_reply(status, error_body(kind, message), "error");
+    if status == 401 {
+        r.headers.push(("www-authenticate".into(), "Bearer".into()));
+    }
+    if sh.log.is_none() {
+        return (r, None);
+    }
+    let mut entry = Map::new();
+    entry.insert("ts".into(), json!(iso_now()));
+    entry.insert("kind".into(), json!("rejected"));
+    entry.insert("path".into(), json!(path));
+    if let Some(m) = model {
+        entry.insert("model".into(), json!(m));
+    }
+    entry.insert("status".into(), json!(status));
+    entry.insert("error".into(), json!(kind));
+    entry.insert("message".into(), json!(message));
+    sh.active.fetch_add(1, Relaxed);
+    let sh = sh.clone();
+    (r, Some(Box::new(move || {
+        let s2 = sh.clone();
+        sh.post_work(Box::new(move || s2.log(entry)))
+    })))
+}
+
 fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let t0 = Instant::now();
     let path = rq.target.split('?').next().unwrap_or("").to_string();
@@ -1314,18 +1366,16 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     // the listener key, when one is required, before anything else is read or answered
     let Ok(key_in_auth) = sh.listener_auth(&rq.headers) else {
         sh.stats.unauthorized.fetch_add(1, Relaxed);
-        let mut r = json_reply(401, error_body("unauthorized", "this understudy requires a listener key: X-Understudy-Key or Authorization: Bearer"), "error");
-        r.headers.push(("www-authenticate".into(), "Bearer".into()));
-        return (r, None);
+        return rejected(sh, &path, None, 401, "unauthorized", "this understudy requires a listener key: X-Understudy-Key or Authorization: Bearer");
     };
     match (post, path.as_str()) {
         (false, "/status" | "/understudy/status") => return (json_reply(200, serde_json::to_vec_pretty(&status_json(sh)).unwrap(), "local"), None),
         (false, "/metrics") => return (reply(200, &[("content-type".into(), crate::metrics::CONTENT_TYPE.into())], metrics_text(sh).into_bytes(), "local"), None),
         (true, "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => {}
-        (_, "/healthz" | "/status" | "/understudy/status" | "/metrics" | "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), POST /v1/decisions (alias /decisions), GET /healthz, GET /status, and GET /metrics"), "error"), None),
+        (_, "/healthz" | "/status" | "/understudy/status" | "/metrics" | "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => return rejected(sh, &path, None, 404, "not_found", "understudy serves POST /v1/systemone (alias /systemone), POST /v1/decisions (alias /decisions), GET /healthz, GET /status, and GET /metrics"),
         _ => {
             sh.stats.rejected.fetch_add(1, Relaxed);
-            return (json_reply(404, error_body("not_found", "Understudy handles only /v1/systemone and /v1/decisions; this path is not forwarded"), "error"), None);
+            return rejected(sh, &path, None, 404, "not_found", "Understudy handles only /v1/systemone and /v1/decisions; this path is not forwarded");
         }
     }
     let decisions_api = path.ends_with("/decisions");
@@ -1341,18 +1391,18 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         Ok(d) => d,
         Err(m) => {
             sh.stats.rejected.fetch_add(1, Relaxed);
-            return (json_reply(400, error_body("invalid_request", &m), "error"), None);
+            return rejected(sh, &path, None, 400, "invalid_request", &m);
         }
     };
     let parsed: Option<Value> = serde_json::from_slice(decoded.as_deref().unwrap_or(&raw)).ok();
     let model = parsed.as_ref().and_then(|v| v.get("model")).and_then(Value::as_str).map(String::from);
     let (Some(parsed), Some(model)) = (parsed, model) else {
         sh.stats.rejected.fetch_add(1, Relaxed);
-        return (json_reply(400, error_body("invalid_request", "understudy routes by the request's model: the body must be a JSON object with a string model"), "error"), None);
+        return rejected(sh, &path, None, 400, "invalid_request", "understudy routes by the request's model: the body must be a JSON object with a string model");
     };
     let Some(mut route) = sh.route(&model).cloned() else {
         sh.stats.rejected.fetch_add(1, Relaxed);
-        return (json_reply(400, error_body("unknown_model", &format!("no upstream is configured for model {model:?}")), "error"), None);
+        return rejected(sh, &path, Some(&model), 400, "unknown_model", &format!("no upstream is configured for model {model:?}"));
     };
     // a Decisions request goes only to a Decisions lead, and a System One request only to a System One one
     if decisions_api != route.decisions {
@@ -1362,7 +1412,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         } else {
             format!("model {model:?} is routed to {:?}, an OpenAI Decisions lead; send Decisions requests to POST /v1/decisions", route.name)
         };
-        return (json_reply(400, error_body("invalid_request", &msg), "error"), None);
+        return rejected(sh, &path, Some(&model), 400, "invalid_request", &msg);
     }
     // learning reads a Decisions request as the System One question set it means; the lead still gets the original bytes
     let parsed = if route.decisions { decisions::to_systemone(&parsed) } else { parsed };
@@ -1376,12 +1426,12 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         // one value or none: with two, the lead may answer for a tenant other than the one whose learners would learn it
         if values.len() > 1 {
             sh.stats.rejected.fetch_add(1, Relaxed);
-            return (json_reply(400, error_body("invalid_request", &format!("the tenant header {h} appears more than once; send it once")), "error"), None);
+            return rejected(sh, &path, Some(&model), 400, "invalid_request", &format!("the tenant header {h} appears more than once; send it once"));
         }
         let value = values.first().copied().filter(|v| !v.is_empty());
         if value.is_none() && sh.cfg.require_tenant {
             sh.stats.rejected.fetch_add(1, Relaxed);
-            return (json_reply(400, error_body("invalid_request", &format!("the tenant header {h} is required")), "error"), None);
+            return rejected(sh, &path, Some(&model), 400, "invalid_request", &format!("the tenant header {h} is required"));
         }
         route.tenant = value.map(tenant_id);
     }
@@ -1973,7 +2023,7 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         "local_busy": s.local_busy.load(Relaxed), "namespaces_refused": s.ns_refused.load(Relaxed), "learners_refused": s.learners_refused.load(Relaxed),
         "post_dropped": s.post_dropped.load(Relaxed), "response_too_large": s.response_too_large.load(Relaxed),
         "unauthorized": s.unauthorized.load(Relaxed), "local_unverified": s.local_unverified.load(Relaxed),
-        "policy_forwarded": s.policy_forwarded.load(Relaxed),
+        "policy_forwarded": s.policy_forwarded.load(Relaxed), "snapshot_errors": s.snapshot_errors.load(Relaxed),
         "question_policy": sh.cfg.question_policy.as_ref().map(|f| json!({
             "file": f.display().to_string(), "rules": policy.as_ref().map(|p| p.rules()), "require_approval": sh.cfg.require_approval,
             "reload_error": sh.policy_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
@@ -1990,7 +2040,7 @@ fn metrics_text(sh: &Arc<Shared>) -> String {
     let mut e = Exposition::default();
     e.family("understudy_info", "gauge", "1, labeled with the version and the mode.");
     e.sample("understudy_info", &[("version", env!("CARGO_PKG_VERSION")), ("mode", sh.cfg.mode.name())], 1.0);
-    let counters: [(&str, &AtomicU64, &str); 23] = [
+    let counters: [(&str, &AtomicU64, &str); 24] = [
         ("understudy_requests_total", &s.requests, "Requests to POST /v1/systemone and POST /v1/decisions that passed the listener key."),
         ("understudy_local_total", &s.local, "Requests answered locally."),
         ("understudy_lead_total", &s.lead, "Requests answered with the lead's response (any status)."),
@@ -2013,6 +2063,7 @@ fn metrics_text(sh: &Arc<Shared>) -> String {
         ("understudy_unauthorized_total", &s.unauthorized, "Requests without the listener key (answered 401)."),
         ("understudy_local_unverified_total", &s.local_unverified, "Requests that could have been answered locally but were forwarded: the lead had not accepted the caller recently."),
         ("understudy_policy_forwarded_total", &s.policy_forwarded, "Requests forwarded because --question-policy does not let one of their questions be answered locally."),
+        ("understudy_snapshot_errors_total", &s.snapshot_errors, "Snapshot saves that failed (each is retried at the next save point and at shutdown)."),
         ("understudy_demotions_total", &s.demotions, "Learners that entered the demoted state."),
     ];
     for (name, c, help) in counters {
@@ -2099,6 +2150,9 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
         }
     };
     let (mut dirty, mut since_save) = (false, 0usize);
+    // a failed save leaves the namespace dirty, so it is retried at the next save point (`--save-every`, the idle tick,
+    // shutdown); the error is printed when saving starts to fail and again at shutdown, not at every retry
+    let failing = std::cell::Cell::new(false);
     let save = |dirty: &mut bool, since: &mut usize| {
         *since = 0;
         let Some(dir) = &core.dir else { return };
@@ -2114,8 +2168,19 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
             p.settings.audit_rate = 1.0;
             c
         };
-        if let Err(e) = captured.write(dir) {
-            eprintln!("understudy: saving {}: {e:#}", dir.display());
+        match captured.write(dir) {
+            Ok(()) => {
+                if failing.replace(false) {
+                    eprintln!("understudy: saved {} again", dir.display());
+                }
+            }
+            Err(e) => {
+                *dirty = true;
+                sh.stats.snapshot_errors.fetch_add(1, Relaxed);
+                if !failing.replace(true) {
+                    eprintln!("understudy: saving {}: {e:#} (retried at the next save point)", dir.display());
+                }
+            }
         }
     };
     loop {
@@ -2165,6 +2230,9 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
             }
             Err(RecvTimeoutError::Disconnected) => {
                 save(&mut dirty, &mut since_save);
+                if dirty {
+                    eprintln!("understudy: namespace {}: the snapshot could not be saved at shutdown; what was learned since the last save is lost", core.key);
+                }
                 return;
             }
         }
@@ -2270,8 +2338,12 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
     let Job { mut entry, req, infos, status, body, group, served } = job;
     let state = req.get("state").cloned().unwrap_or(Value::Null);
     entry.insert("state_sha".into(), json!(state_hash(&state)));
-    // the learner of every supported question (created on first sight)
+    let resp: Option<Value> = (200..300).contains(&status).then(|| serde_json::from_slice(&body).ok()).flatten();
+    let answers = resp.as_ref().and_then(|v| v.get("answers")).and_then(Value::as_object);
+    // the learner of every supported question, created the first time the lead answers it: a failed request, or a
+    // question the lead left out or answered unreadably, takes none of `--max-learners`' slots
     // (past `--max-learners` a new spec is not learned: it was forwarded and is counted)
+    let mut refused = false;
     let learner: Vec<Option<usize>> = infos
         .iter()
         .map(|i| {
@@ -2279,16 +2351,15 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
             if let Some(si) = p.understudents.iter().position(|s| s.key == i.spec_hash) {
                 return Some(si);
             }
+            answers.and_then(|a| a.get(&i.name)).filter(|a| q.parse_answer(&normalize(a)).is_ok())?;
             if p.understudents.len() >= sh.cfg.max_learners {
                 sh.stats.learners_refused.fetch_add(1, Relaxed);
+                refused = true;
                 return None;
             }
             Some(p.understudent(&i.spec_hash, q))
         })
         .collect();
-    let refused = infos.iter().zip(&learner).any(|(i, l)| i.question.is_some() && l.is_none());
-    let resp: Option<Value> = (200..300).contains(&status).then(|| serde_json::from_slice(&body).ok()).flatten();
-    let answers = resp.as_ref().and_then(|v| v.get("answers")).and_then(Value::as_object);
     // the lead's class per learner: the first submitted name whose answer parses
     let mut lead_of: HashMap<usize, (usize, Value)> = HashMap::new();
     let mut lead_label: Vec<Option<usize>> = vec![None; infos.len()];
@@ -2445,6 +2516,7 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
         seq: AtomicU64::new(0),
         rand: RandomState::new(),
         post: Mutex::new(Some(post_tx)),
+        unlogged: AtomicU64::new(0),
         active: Arc::new(AtomicUsize::new(0)),
         callers: Mutex::new(HashMap::new()),
         policy: RwLock::new(None),
@@ -2583,6 +2655,7 @@ impl Server {
         for t in self.helpers.drain(..) {
             let _ = t.join();
         }
+        self.shared.log_dropped();
         self.shared.nss.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for w in self.shared.workers.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let _ = w.join();

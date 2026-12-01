@@ -6,6 +6,20 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- A `kind: "rejected"` capture line for each request refused before any lead call (no listener key, an unknown path or model,
+  a bad body, a tenant header problem), and a `kind: "dropped"` record counting the requests whose post-response work was
+  dropped, so the capture log accounts for every request. (#55)
+- `snapshot_errors` in `/status` and `understudy_snapshot_errors_total` in `/metrics`: snapshot saves that failed. (#57)
+
+### Fixed
+
+- A failed or partial lead answer (a 429 or 5xx, a 2xx without the question, an unreadable answer) no longer creates a
+  learner, so it cannot use up `--max-learners` and keep answered questions from being learned. (#56)
+- A failed snapshot save no longer marks the namespace saved: it is retried at the next save point, the idle tick, and
+  shutdown, instead of never (even when the disk had recovered). (#57)
+
 ## [0.4.0] - 2026-12-01
 
 Operability: refits and snapshot saves no longer hold up local answers, Prometheus metrics, capture log rotation,

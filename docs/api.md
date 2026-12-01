@@ -617,7 +617,7 @@ curl -s http://127.0.0.1:8787/status
   "learn_queued": 1228, "learn_dropped": 0, "learned": 1228, "learn_errors": 0,
   "audits": 58, "audits_skipped": 0, "local_busy": 2,
   "namespaces_refused": 0, "learners_refused": 0, "post_dropped": 0, "response_too_large": 0,
-  "unauthorized": 0, "local_unverified": 3, "policy_forwarded": 0, "question_policy": null,
+  "unauthorized": 0, "local_unverified": 3, "policy_forwarded": 0, "snapshot_errors": 0, "question_policy": null,
   "namespaces": [
     {
       "namespace": "jev__jev-latest-3fa1c2",
@@ -672,6 +672,7 @@ lock, so a scrape neither waits for a refit nor slows a request, and it never dr
 | `understudy_race_local_total`, `understudy_race_lead_total`, `understudy_race_capped_total` | counter | | `race` mode |
 | `understudy_local_busy_total`, `understudy_local_unverified_total`, `understudy_namespaces_refused_total`, `understudy_learners_refused_total` | counter | | as in `/status` |
 | `understudy_demotions_total` | counter | | learners that entered `demoted` |
+| `understudy_snapshot_errors_total` | counter | | snapshot saves that failed (`snapshot_errors`); each is retried at the next save point |
 | `understudy_race_inflight`, `understudy_audits_inflight`, `understudy_namespaces` | gauge | | lead calls and audits in flight; namespaces |
 | `understudy_request_duration_seconds` | histogram | `routed` | time to the response of every request answered `local` or by the `lead` (upstream errors included) |
 | `understudy_namespace_error`, `understudy_namespace_pending`, `understudy_namespace_fit_version` | gauge | ns | 1 when the namespace cannot learn; queued jobs; `fit_version` |
@@ -708,7 +709,13 @@ in requests or audits.
 
 ## Capture log
 
-`--capture` writes JSONL, one line per request, plus `kind: "audit"` lines for background audits. A shadow-mode line:
+`--capture` writes JSONL, one line per request, plus `kind: "audit"` lines for background audits. A request refused before any
+lead call (no listener key, an unknown path or model, a body without a string `model`, a tenant header problem) gets a
+`kind: "rejected"` line instead, with its `path`, `status`, `error` (the error type it was answered with), `message`, and
+`model` when known; its headers and body are never logged. A request whose post-response work was dropped (`post_dropped`)
+has no line, and the log says so: before its next record (and at shutdown) it writes
+`{"ts": ..., "kind": "dropped", "requests": N, "reason": ...}`, where N counts the requests since the last such record. So
+`request` and `rejected` lines plus the `requests` of `dropped` records account for every request. A shadow-mode line:
 
 ```json
 {"ts":"2026-11-02T14:03:21.482Z","kind":"request","model":"jev-latest","upstream":"jev","mode":"shadow",
@@ -724,7 +731,7 @@ in requests or audits.
 
 | field | meaning |
 |---|---|
-| `ts`, `kind`, `model`, `upstream`, `mode` | when, `request` or `audit`, which route and mode |
+| `ts`, `kind`, `model`, `upstream`, `mode` | when, `request`, `audit`, `rejected`, or `dropped` (above), which route and mode |
 | `routed` | `local` or `lead` |
 | `race_id`, `local_ms`, `lead_ms` | `race` mode: a request id shared with its audit line, the local computation's time (null if the lead answered first) and the lead call's time (null on a local line) |
 | `status` | the status the caller received |
@@ -777,11 +784,17 @@ logrotate also uses. A rotated segment's records are in the order they were writ
 ## Limits
 
 - **Namespaces and learners.** A namespace (route + model + upstream URL + route-config hash) is created by a 2xx upstream
-  answer with an `answers` object for that model, or at startup from a matching snapshot. `--max-namespaces` and `--max-learners` cap them; beyond a cap a request is
+  answer with an `answers` object for that model, or at startup from a matching snapshot. A learner is created the first
+  time the lead answers its question readably in a 2xx response, so failed calls and partial answers take none of
+  `--max-learners`. `--max-namespaces` and `--max-learners` cap them; beyond a cap a request is
   forward-only and counted (`namespaces_refused`, `learners_refused`).
 - **Queues.** The learning queue is bounded per namespace (`--queue`) and drops when full (`learn_dropped`); post-response work
   that finds its queue full is dropped and counted (`post_dropped`), never run on the connection thread. Dropping loses a
-  training example, never a response.
+  training example and the request's capture line (noted by a `kind: "dropped"` record), never a response.
+- **Snapshot saves are retried.** A save that fails (a full disk, say) leaves the namespace unsaved, and the next save point
+  (`--save-every`, the two-second idle tick, shutdown) tries again; `snapshot_errors` counts the failures. The error is printed
+  when saving starts to fail and when it recovers, and again if the shutdown save fails, since what was learned after the last
+  good save is then lost.
 - **HTTP framing is strict.** Duplicate or conflicting `Content-Length`, `Transfer-Encoding` together with `Content-Length`, any
   coding but `chunked`, bare line feeds, and a chunk not followed by CRLF are errors that close the connection. More than 32
   trailers are refused. A request has `--read-deadline-secs` in total to arrive and a response `--write-timeout-secs` to be

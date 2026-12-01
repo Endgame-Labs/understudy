@@ -249,7 +249,8 @@ flowchart TD
 ```
 
 A namespace is created only after a successful 2xx upstream answer with an `answers` object for that model, so garbage
-requests and failed calls never create state. `--max-namespaces` (default 16) and `--max-learners` per namespace
+requests and failed calls never create state. Likewise a question gets a learner only when the lead answers it readably,
+so failed and partial answers never take a learner slot. `--max-namespaces` (default 16) and `--max-learners` per namespace
 (default 256) bound the memory; past a cap a request is forward-only and counted. A saved snapshot records the upstream and
 its configuration, and a snapshot whose recorded upstream differs is refused with a clear error instead of being reused.
 
