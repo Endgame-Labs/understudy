@@ -6,6 +6,32 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `understudy demo`: try Understudy with no lead account. `demo run` starts a demo lead that answers from recorded answers
+  bundled with the binary (the synthetic `output_kind` dataset), an in-memory `serve` in front of it, and 600 requests in
+  order, and prints where the question graduated and a summary; in about a second, 291 of 600 requests are answered
+  locally. `demo lead` and `demo send` run the two ends around a separately started `serve`. (#22)
+- `docs/getting-started.md`: install, `understudy demo run` and the same demo in three processes around a real `serve`, the
+  `x-understudy` header, and next steps. The README links it first. (#23)
+- `docs/production-pilot.md`: a recipe for enabling local answers on production traffic. It covers shadow mode on
+  representative, time-ordered traffic, evaluation against independent labels joined to the capture log by `state_sha`,
+  per-class error rates, p50 and p99 latency from the capture log, rollback thresholds and a graduation policy chosen
+  before enabling local answers, a canary, the rollback, and monitoring of `/status`, audits, and demotions. (#24)
+- `--tenant-header NAME` keeps tenants on a shared route apart: each value of the header gets its own namespace,
+  learners, and snapshot, so one tenant's traffic never trains the local answers another gets. Without it, all callers of
+  a route and model share learners, which the docs now say. (#34)
+
+### Fixed
+
+- An audit of a local answer is discarded as stale only when its own question refit before the lead answered. The fit
+  version was kept per namespace, so a refit of any other question in the same model discarded it, which slowed the
+  demotion of a bad learner whose neighbors were busy. (#28)
+- A chat route no longer turns a whole request into a 502 when one question's chat answer is unusable or its call
+  fails. The other questions are answered and learned from, and the response is a 200 with a top-level
+  `errors: {name: {type, status, message}}` for the failed questions. The request fails only when every question
+  failed. The `chat` CLI lead retries only the questions that failed. (#29)
+
 ## [0.1.2] - 2026-12-01
 
 Contributor experience: a faster test loop, CI that checks the declared minimum Rust version, macOS, and the documented
@@ -17,10 +43,6 @@ commands, benchmarks that leave the checkout clean, and fixes for two flaky test
   macOS, fails on compiler warnings, and runs `scripts/smoke`: the documented version check, model-free replay, in-memory
   shadow trial with a clean `SIGTERM` exit, and container entrypoint, from a clean directory with no network or model.
   (#14, #27, #31)
-- `docs/production-pilot.md`: a recipe for enabling local answers on production traffic. It covers shadow mode on
-  representative, time-ordered traffic, evaluation against independent labels joined to the capture log by `state_sha`,
-  per-class error rates, p50 and p99 latency from the capture log, rollback thresholds and a graduation policy chosen
-  before enabling local answers, a canary, the rollback, and monitoring of `/status`, audits, and demotions. (#24)
 
 ### Changed
 
@@ -30,10 +52,6 @@ commands, benchmarks that leave the checkout clean, and fixes for two flaky test
 
 ### Fixed
 
-- A chat route no longer turns a whole request into a 502 when one question's chat answer is unusable or its call
-  fails. The other questions are answered and learned from, and the response is a 200 with a top-level
-  `errors: {name: {type, status, message}}` for the failed questions. The request fails only when every question
-  failed. The `chat` CLI lead retries only the questions that failed. (#29)
 - `serve` no longer loses a background audit that is in flight at shutdown, and `wait_idle` no longer returns before
   an audit's lead answer is queued for learning. The audit counter was released before the answer was queued, so
   shutdown could drop the audit and `an_audit_compares_the_prediction_that_was_served_at_the_fit_that_served_it` failed
