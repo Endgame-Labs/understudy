@@ -21,6 +21,10 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Fixed
 
+- The production pilot's scorer (`docs/production-pilot.md`) counts every request that asks the question, applies
+  `serve`'s whole-request rule in a shadow log (an opaque question or a question without a prediction forwards the
+  request), and scores the lead's answer on forwarded requests. Before, it dropped those requests, which overstated
+  coverage and left their labels out of both accuracies. A test runs the documented scorer on fixed and captured logs. (#40)
 - `--tenant-header`: a request with the header more than once is refused with a 400 `invalid_request`. Before, its
   namespace came from the first value while the lead got every value, so the lead could answer for one tenant into
   another's learners. (#49)

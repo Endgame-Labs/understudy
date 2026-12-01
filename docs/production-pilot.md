@@ -163,9 +163,16 @@ without a `#`.
 
 This script reads the capture log and the label file and prints, for one question: coverage, agreement with the lead,
 accuracy of the served answers and of the lead on the same labeled items, and the confusion counts and error rate per
-true class. In a shadow log, a request counts as local when every question in it has `would_answer_local`, because
-`serve` answers a request locally only when all of its questions qualify. In a `serve` or `race` log it uses `routed`, so
-the same script scores a canary.
+true class. Every request line with status 200 that asks the question counts, with or without an understudent prediction.
+
+`serve` answers a request locally only when it has at least one question and every question in it is understood (not
+`opaque`), has a learner, and would answer locally; otherwise it forwards the whole request. In a shadow log the script
+applies that rule: a request counts as local when every question in it has `would_answer_local`, and one opaque question
+or one question without a prediction makes it a forwarded request. The served answer on a forwarded request is the
+lead's, so its labeled items count in both accuracies. A shadow line does not record caller verification or a refit
+holding the namespace, which also forward a request in `serve` (counted in `local_unverified` and `local_busy`), so
+shadow coverage is an upper bound. In a `serve` or `race` log the script uses `routed`, so the same script scores a
+canary.
 
 ```python
 """usage: python3 pilot_eval.py CAPTURE LABELS QUESTION [SINCE]"""
@@ -188,12 +195,12 @@ n = local = agreed = compared = 0
 lead_conf, served_conf = Counter(), Counter()             # (truth, answer) -> count
 lead_ms, local_ms = [], []
 for l in lines:
-    qs = [q for q in l.get("questions", []) if not q["opaque"]]
-    q = next((q for q in qs if q["name"] == question and "understudent" in q), None)
+    qs = l.get("questions", [])
+    q = next((q for q in qs if q["name"] == question), None)
     if q is None:
         continue
-    if l["mode"] == "shadow":
-        is_local = all(x.get("understudent", {}).get("would_answer_local") for x in qs)
+    if l["mode"] == "shadow":                             # serve's rule: every question understood and local, or forward
+        is_local = all(not x["opaque"] and x.get("understudent", {}).get("would_answer_local") for x in qs)
     else:
         is_local = l["routed"] == "local"
     lead = q.get("lead")                                  # absent on a local line in serve and race mode

@@ -10,6 +10,7 @@ mod designs;
 mod grouped;
 mod lazy_auto;
 mod merged;
+mod pilot;
 mod process;
 mod real_model;
 mod rules;
