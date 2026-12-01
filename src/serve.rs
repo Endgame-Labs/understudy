@@ -1987,7 +1987,7 @@ fn metrics_text(sh: &Arc<Shared>) -> String {
     let mut e = Exposition::default();
     e.family("understudy_info", "gauge", "1, labeled with the version and the mode.");
     e.sample("understudy_info", &[("version", env!("CARGO_PKG_VERSION")), ("mode", sh.cfg.mode.name())], 1.0);
-    let counters: [(&str, &AtomicU64, &str); 22] = [
+    let counters: [(&str, &AtomicU64, &str); 23] = [
         ("understudy_requests_total", &s.requests, "Requests to POST /v1/systemone and POST /v1/decisions that passed the listener key."),
         ("understudy_local_total", &s.local, "Requests answered locally."),
         ("understudy_lead_total", &s.lead, "Requests answered with the lead's response (any status)."),
