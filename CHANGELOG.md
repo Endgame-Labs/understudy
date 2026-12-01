@@ -6,19 +6,21 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
-### Added
+## [0.4.1] - 2026-12-01
 
-- A `kind: "rejected"` capture line for each request refused before any lead call (no listener key, an unknown path or model,
-  a bad body, a tenant header problem), and a `kind: "dropped"` record counting the requests whose post-response work was
-  dropped, so the capture log accounts for every request. (#55)
-- `snapshot_errors` in `/status` and `understudy_snapshot_errors_total` in `/metrics`: snapshot saves that failed. (#57)
+The capture log accounts for every request, failed lead answers no longer use up learner slots, and a failed snapshot
+save is retried.
 
 ### Fixed
 
+- Requests refused before any lead call (no listener key, an unknown path or model, a bad body, a tenant header problem)
+  now get a `kind: "rejected"` capture line, and requests whose post-response work was dropped are counted in a
+  `kind: "dropped"` record, so the capture log accounts for every request. (#55)
 - A failed or partial lead answer (a 429 or 5xx, a 2xx without the question, an unreadable answer) no longer creates a
   learner, so it cannot use up `--max-learners` and keep answered questions from being learned. (#56)
 - A failed snapshot save no longer marks the namespace saved: it is retried at the next save point, the idle tick, and
-  shutdown, instead of never (even when the disk had recovered). (#57)
+  shutdown, instead of never (even when the disk had recovered). `snapshot_errors` in `/status` and
+  `understudy_snapshot_errors_total` in `/metrics` count the failures. (#57)
 
 ## [0.4.0] - 2026-12-01
 
@@ -348,7 +350,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.4.1
 [0.4.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.4.0
 [0.3.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.1
 [0.3.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.0
