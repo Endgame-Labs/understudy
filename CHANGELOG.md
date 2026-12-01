@@ -6,6 +6,16 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- CI and `scripts/set-version` run `scripts/check-root`, which fails when the repository root holds a file or directory
+  that is not on its allowlist, so a scratch file cannot reach a release commit again. (#46)
+
+### Removed
+
+- `h.txt`, a dump of live response headers from the Decisions adapter's verification, committed by mistake in the v0.3.0
+  release commit. It held no credential. The v0.3.0 tag and its source archive still contain it. (#46)
+
 ## [0.3.0] - 2026-12-01
 
 An OpenAI Decisions API lead: callers send `POST /v1/decisions` to Understudy, which forwards it unchanged, learns from the

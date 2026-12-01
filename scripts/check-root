@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fail when the repository root holds an entry that is not on the allowlist below, so a scratch file (a response dump,
+# a log, a capture) cannot be committed by accident. CI checks the tracked files; run locally, it also checks untracked
+# files that .gitignore does not cover, which is what a release commit made with `git commit -am` or `git add .` would
+# pick up. Add a new top-level file or directory to the list in the same change that adds it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+allowed=(
+  .dockerignore .github .gitignore
+  AGENTS.md CHANGELOG.md CLAUDE.md CONTRIBUTING.md LICENSE README.md RELEASING.md SECURITY.md SPEC.md TODO.md
+  Cargo.lock Cargo.toml dist-workspace.toml Dockerfile
+  bench data docker docs examples runs scripts src tests vendor
+)
+bad=0
+while IFS= read -r entry; do
+  ok=0
+  for a in "${allowed[@]}"; do [ "$entry" = "$a" ] && ok=1 && break; done
+  if [ "$ok" = 0 ]; then
+    echo "not allowed at the repository root: $entry (see scripts/check-root)" >&2
+    bad=1
+  fi
+done < <({ git ls-files; git ls-files --others --exclude-standard; } | cut -d/ -f1 | sort -u)
+exit "$bad"

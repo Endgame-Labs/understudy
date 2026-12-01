@@ -29,6 +29,9 @@ its issue, for example `(#16)`.
    git switch main && git pull --ff-only && git status --short
    ```
 
+   `git status --short` prints nothing. Scratch files (response dumps, logs, captures) belong outside the checkout;
+   `scripts/check-root`, which `scripts/set-version` and CI run, fails on any top-level entry that is not on its allowlist.
+
 2. Move the changelog entries. Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (the UTC date), add a new empty
    `## [Unreleased]` above it, and add the link line at the bottom:
 
