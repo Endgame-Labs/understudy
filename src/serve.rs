@@ -90,8 +90,9 @@ pub struct ServeArgs {
     #[arg(long = "clef-route", value_name = "MODEL")]
     pub clef_routes: Vec<String>,
     /// Send `Authorization: Bearer $ENV` upstream for a route: `NAME_OR_MODEL=ENV_VAR` (the NAME is a lead's name in
-    /// the config file). The key is read from the environment only, never from a file or argv. An endpoint that
-    /// needs none takes none. Without a key, the client's own `Authorization` header is forwarded.
+    /// the config file). The key is read from the environment only, never from a file or argv; an unset variable is an
+    /// error, and an empty one or `implicit` means no key. Without a key, the client's own `Authorization` header is
+    /// forwarded (audits included).
     #[arg(long = "route-key-env", value_name = "ROUTE=ENV_VAR")]
     pub route_key_env: Vec<String>,
     /// A catch-all System One lead for any model, such as `https://their-lead/v1/systemone`; needs no config file. Routes
@@ -289,19 +290,17 @@ impl ServeConfig {
 }
 
 /// The routes the lead config file defines: every lead with a `route` or a `model`. The route's name is the
-/// lead's, its bearer key the lead's `key_env` (a warning, not an error, when that variable is unset).
-pub fn routes_from_config(cfg: &Config) -> Vec<Route> {
+/// lead's, its bearer key the lead's `key_env`. An unset `key_env` variable is an error: without it the route would
+/// forward callers' own `Authorization` headers instead of the operator's key. (`""` or `implicit` means no key.)
+pub fn routes_from_config(cfg: &Config) -> Result<Vec<Route>> {
     let mut out = vec![];
     for (name, e) in &cfg.leads {
         let pattern = e.route.clone().or_else(|| e.model.clone());
         let Some(pattern) = pattern.or_else(|| (e.kind == LeadKind::Clef).then(|| "clef*".to_string())) else { continue };
-        let bearer = e.key_env.as_deref().and_then(|v| match config::key_from_env(v) {
-            Ok(k) => k,
-            Err(err) => {
-                eprintln!("understudy serve: route {name}: {err:#}; sending no key");
-                None
-            }
-        });
+        let bearer = match e.key_env.as_deref() {
+            Some(v) => config::key_from_env(v).with_context(|| format!("route {name} (lead config file): set it, or pass --no-default-routes to ignore the file's routes"))?,
+            None => None,
+        };
         if e.kind == LeadKind::Clef {
             let spec = ClefSpec::resolve(Some(&e.url), e.account.as_deref());
             let bearer = bearer.or_else(|| e.key_env.is_none().then(clef_default_key).flatten());
@@ -311,7 +310,7 @@ pub fn routes_from_config(cfg: &Config) -> Vec<Route> {
         let chat = (e.kind == LeadKind::Chat).then(|| ChatSpec::from_entry(e));
         out.push(Route { name: name.clone(), pattern, url: if chat.is_some() { chat::endpoint(&e.url) } else { e.url.clone() }, bearer, chat, clef: None });
     }
-    out
+    Ok(out)
 }
 
 /// The default bearer token of a clef route: `$CLOUDFLARE_API_TOKEN`, when set. Without it the caller's own
@@ -346,7 +345,7 @@ impl ServeArgs {
             routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.display_url(), bearer: clef_default_key(), chat: None, clef: Some(spec) });
         }
         if !self.no_default_routes {
-            routes.extend(routes_from_config(file));
+            routes.extend(routes_from_config(file)?);
         }
         if let Some(u) = &self.lead_url {
             routes.push(Route { name: "lead".into(), pattern: "*".into(), url: u.clone(), bearer: None, chat: None, clef: None });
@@ -354,7 +353,7 @@ impl ServeArgs {
         for k in &self.route_key_env {
             let (which, var) = k.split_once('=').ok_or_else(|| anyhow!("--route-key-env wants ROUTE=ENV_VAR, got {k:?}"))?;
             let r = routes.iter_mut().find(|r| r.name == which || r.pattern == which).ok_or_else(|| anyhow!("--route-key-env: no route {which:?}"))?;
-            r.bearer = std::env::var(var).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "implicit");
+            r.bearer = config::key_from_env(var).with_context(|| format!("--route-key-env {k}"))?;
         }
         if let Some(r) = routes.iter().find(|r| r.clef.as_ref().is_some_and(|c| c.account.is_none())) {
             bail!("route {}: a clef route needs the Cloudflare account id: set `account` in its lead config or ${}", r.name, clef::ACCOUNT_ENV);

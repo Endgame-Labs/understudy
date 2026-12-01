@@ -41,7 +41,11 @@ snapshots: a snapshot is a copy of your traffic.
   through Understudy.
 - The `rules` design sends up to 40 labeled example states to its chat model to write regexes. Point `--rules-llm-url` at a
   model you trust with that text, or do not use `rules`.
-- Nothing is sent anywhere else: no telemetry, no update check.
+- With the default `--understudent auto`, `serve` downloads the EmbeddingGemma 2 checkpoint (about 1.5 GB) from Hugging Face in
+  the background at the first start where it is missing. The request carries no traffic data, but it is an outbound
+  connection to a third party. `--no-model-download` turns it off (the model-free designs still race), `understudy model
+  fetch` downloads it ahead of time, and `HF_ENDPOINT` points it at a mirror.
+- Nothing else is sent anywhere: no telemetry, no update check.
 
 ## Listener
 
@@ -80,10 +84,21 @@ callers.
 
 ## Keys
 
-- Upstream keys are read from **environment variables** (`--route-key-env ROUTE=ENV_VAR`, `--lead-key-env`, `key_env` in the
-  config file). The config file names the variable, never the key.
-- Keys are not written to the capture log, the snapshot, or the status page.
-- A caller's own `Authorization` header is not used for the lead: the keys are the lead's, held by Understudy.
+Whose credentials reach the lead depends on the route:
+
+| route | what the lead receives |
+|---|---|
+| with its own key (`--route-key-env ROUTE=ENV_VAR`, a lead's `key_env` in the config file, or `$CLOUDFLARE_API_TOKEN` for Clef) | `Authorization: Bearer <the route's key>`, in place of any caller header. Callers hold no lead credentials. |
+| without one | the caller's own `Authorization` header, unchanged, on every forwarded request **and on every background audit** of a local answer, which the caller did not ask for |
+
+- For a setup where callers hold no lead credentials, give every route its own key with `--route-key-env` or `key_env`, and
+  control who reaches the listener with `--require-key-env`.
+- An unset key variable (`--route-key-env` or `key_env`) stops `serve` at startup with an error that names it, so a deploy that
+  drops the variable cannot silently start forwarding callers' tokens. An empty value or `implicit` means the route sends no
+  key on purpose.
+- Keys are read from the environment only. The config file names the variable, never the key. Keys are not written to the
+  capture log, the snapshot, or the status page.
+- `judge` and `train` read their lead's key from `--lead-key-env` or a preset's `key_env`, with the same rules.
 
 ## Recommended setup
 

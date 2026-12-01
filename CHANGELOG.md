@@ -26,6 +26,9 @@ The release steps are in [RELEASING.md](RELEASING.md).
   now answer a caller locally only when the lead accepted the same credentials on that route within `--caller-check-secs`
   (default 600); others are forwarded. A route with its own key is unchanged. `--no-caller-check` restores the old
   behavior. (#33)
+- An unset key variable (`--route-key-env`, or a lead's `key_env` in the config file) stops `serve` at startup. Before, it
+  printed a warning and the route forwarded callers' own `Authorization` headers to the lead instead. An empty value or
+  `implicit` still means no key. (#18)
 - `--require-key-env VAR` adds a listener key: every request but `GET /healthz` must carry it as `X-Understudy-Key` or
   `Authorization: Bearer`, or gets a 401. The key is never forwarded. (#33)
 - The container image listens on `0.0.0.0:8787` only when `--require-key-env` is given, and on loopback otherwise (pass
@@ -37,6 +40,8 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Fixed
 
+- `docs/security.md` says whose credentials reach the lead: without a route key, the caller's `Authorization` is forwarded,
+  background audits included. It also lists the default model download from Hugging Face. (#18)
 - `understudy serve` handles `SIGTERM` and `SIGINT`: it stops accepting, drains race lead calls and audits, finishes the
   queued learning, saves every snapshot, and exits 0. Before, the process died without saving, and everything learned since
   the last periodic save was lost, including demotions. (#16)

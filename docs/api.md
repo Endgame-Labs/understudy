@@ -40,7 +40,9 @@ Otherwise requests are routed by their `model`, to the leads of your [lead confi
 model pattern it answers, else its `model`), which are tried before `--lead-url`. Add routes with `--route MODEL=URL` (a System One endpoint) or
 `--chat-route MODEL=URL` (an OpenAI-compatible chat endpoint) or `--clef-route MODEL` (a [Cloudflare Clef](leads/cloudflare-clef.md) route; the URL is built from `$CLOUDFLARE_ACCOUNT_ID`); the model is exact, or a prefix ending in `*`. Ignore the config
 with `--no-default-routes`, and send a bearer key for a route from the environment with `--route-key-env ROUTE=ENV_VAR` (the
-`--lead-url` route is named `lead`). Without a configured key, the client's own `Authorization` header is forwarded to the lead.
+`--lead-url` route is named `lead`). Without a configured key, the client's own `Authorization` header is forwarded to the lead,
+on every forwarded request and on every background audit. An unset key variable (`--route-key-env` or a lead's `key_env`) stops
+`serve` at startup; an empty value or `implicit` means the route deliberately sends no key.
 With no config, no `--route`, and no `--lead-url`, `serve` does not start: no endpoint is built in.
 
 Point callers at the proxy by base URL only:
@@ -130,7 +132,7 @@ no lead.
 
 **Keys.** `--lead-key-env VAR` or a preset's `key_env` names an environment variable; its value is sent as
 `Authorization: Bearer <value>`. The key is never taken from argv, never printed or logged, and never written to a snapshot (which
-records the lead's `kind`, `url`, and `model`) or a capture log. An unset variable is an error, so a missing key is not mistaken
+records the lead's `kind`, `url`, and `model`) or a capture log. An unset variable is an error (in `serve` too), so a missing key is not mistaken
 for an open endpoint. An endpoint that injects credentials itself needs no `key_env`.
 
 ### Chat lead adapter

@@ -404,7 +404,9 @@ route = "glm-*"
 "#,
     )
     .unwrap();
-    let w = W::parse_from(["x", "--route", "my-model-*=http://localhost:9/v1/systemone", "--route-key-env", "my-model-*=UNDERSTUDY_TEST_UNSET", "--chat-route", "chatty=http://localhost:9/v1"]);
+    // an empty variable (or `implicit`) means the route deliberately sends no key
+    unsafe { std::env::set_var("UNDERSTUDY_TEST_EMPTY", "") };
+    let w = W::parse_from(["x", "--route", "my-model-*=http://localhost:9/v1/systemone", "--route-key-env", "my-model-*=UNDERSTUDY_TEST_EMPTY", "--chat-route", "chatty=http://localhost:9/v1"]);
     let c = w.a.config_with(&lead_cfg, 0.25, factory()).unwrap();
     assert_eq!(c.mode, ServeMode::Serve);
     assert_eq!(c.bind, "127.0.0.1:8787");
@@ -423,6 +425,14 @@ route = "glm-*"
     assert!(e.contains("--route") && e.contains("leads.toml"), "{e}");
     let w = W::parse_from(["x", "--no-default-routes"]);
     assert!(w.a.config_with(&lead_cfg, 0.1, factory()).is_err());
+    // an unset key variable stops serve, instead of quietly forwarding callers' own Authorization headers (#18)
+    let w = W::parse_from(["x", "--route", "m=http://localhost:9/v1/systemone", "--route-key-env", "m=UNDERSTUDY_TEST_UNSET"]);
+    let e = format!("{:#}", w.a.config_with(&Config::default(), 0.1, factory()).err().expect("unset --route-key-env"));
+    assert!(e.contains("UNDERSTUDY_TEST_UNSET"), "{e}");
+    let unset_cfg = Config::parse("[leads.jev]\nurl = \"http://j.example/v1/systemone\"\nmodel = \"jev-1\"\nkey_env = \"UNDERSTUDY_TEST_UNSET\"\n").unwrap();
+    let e = format!("{:#}", W::parse_from(["x"]).a.config_with(&unset_cfg, 0.1, factory()).err().expect("unset key_env"));
+    assert!(e.contains("UNDERSTUDY_TEST_UNSET") && e.contains("--no-default-routes"), "{e}");
+    assert!(W::parse_from(["x", "--no-default-routes", "--lead-url", "http://l.example/v1/systemone"]).a.config_with(&unset_cfg, 0.1, factory()).is_ok());
 }
 
 #[test]

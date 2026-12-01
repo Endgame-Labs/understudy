@@ -696,9 +696,9 @@ its `model`, as the pattern: exact, or a prefix ending in `*`), plus `--route MO
 `--chat-route MODEL=URL` (chat) and `--clef-route MODEL` (Cloudflare Clef; MODEL matches `clef`, `clef-flash`, and `@cf/cloudflare/<model>` names), all repeatable and tried first; `--no-default-routes` ignores the file. `--lead-url URL` adds a
 last catch-all route (named `lead`, pattern `*`) for any model, so no config file is needed. With no config, no `--route`, and no
 `--lead-url`, serve refuses to start and says so: there is no built-in default. `--route-key-env ROUTE=ENV_VAR` (ROUTE: a lead's
-name or a route's model pattern) sends `Authorization: Bearer $ENV_VAR` for that route, as does a lead's `key_env` (a warning,
-not an error, when that variable is unset). The key is read from the environment only. Without a configured key, a client's own
-`Authorization` is forwarded. A **chat route** (a `kind = "chat"` lead, or `--chat-route`) keeps the caller's contract: the caller
+name or a route's model pattern) sends `Authorization: Bearer $ENV_VAR` for that route, as does a lead's `key_env`. An unset
+variable for either is an error at startup (an empty value or `implicit` means no key). The key is read from the environment
+only. Without a configured key, a client's own `Authorization` is forwarded, on forwards and audits alike. A **chat route** (a `kind = "chat"` lead, or `--chat-route`) keeps the caller's contract: the caller
 sends System One, and serve answers it by chat calls (`chat.rs`), for forwards, audits, and races alike. The route's `model`
 replaces the request's in the chat call when set; a chat endpoint's error status and body are relayed; the response body is the
 adapter's System One answer (not the endpoint's bytes). A **clef route** (a `kind = "clef"` lead, or `--clef-route`) is the same
