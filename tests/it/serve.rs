@@ -1647,6 +1647,31 @@ fn shutdown_waits_for_the_outstanding_race_audit() {
     assert!(lines.iter().any(|l| l["kind"] == "audit" && l["race_id"] == req["race_id"]), "the late audit was lost at shutdown");
 }
 
+#[test]
+fn wait_idle_and_shutdown_wait_for_an_outstanding_serve_audit() {
+    let delay = Arc::new(AtomicU64::new(0));
+    let up = Fake::start(slowable(&delay));
+    let dir = tmp("serve-audit");
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.audit_rate = 1.0;
+    c.capture = Some(dir.join("cap.jsonl"));
+    let srv = start(c).unwrap();
+    teach(&srv, RUNE, 220, 3, &spec);
+    assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
+    let audits = |log: &std::path::Path| capture_lines(log).iter().filter(|l| l["kind"] == "audit").count();
+    // wait_idle: the audit's lead answer is learned before it returns
+    delay.store(300, Ordering::Relaxed);
+    let n0 = audits(&dir.join("cap.jsonl"));
+    assert_eq!(post(srv.addr, &request(RUNE, "alpha error error beta error", spec())).h("x-understudy"), Some("local"));
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(audits(&dir.join("cap.jsonl")), n0 + 1, "wait_idle returned before the audit was recorded");
+    // shutdown: stop at once, with the audit's lead answer still on its way
+    assert_eq!(post(srv.addr, &request(RUNE, "alpha error error beta error", spec())).h("x-understudy"), Some("local"));
+    srv.stop();
+    assert_eq!(audits(&dir.join("cap.jsonl")), n0 + 2, "the outstanding audit was lost at shutdown");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // ---- a chat route: callers speak System One, the upstream speaks chat -----------------------------------------------
 
 /// A fake chat endpoint: the oracle lead as an OpenAI-compatible completion. The state is read back out of the prompt.

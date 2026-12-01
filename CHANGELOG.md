@@ -14,6 +14,10 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Fixed
 
+- `serve` no longer loses a background audit that is in flight at shutdown, and `wait_idle` no longer returns before
+  an audit's lead answer is queued for learning. The audit counter was released before the answer was queued, so
+  shutdown could drop the audit and `an_audit_compares_the_prediction_that_was_served_at_the_fit_that_served_it` failed
+  now and then. (#21)
 - `race_forwarded_calls_add_no_latency_to_the_lead` no longer fails on loaded machines: its wall-clock bound is 10 ms, as
   for shadow mode, and a new test checks the invariant without timing noise (a forwarded race answer never waits for a
   local path held for seconds). (#21)

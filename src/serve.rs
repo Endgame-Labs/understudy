@@ -1588,11 +1588,13 @@ fn spawn_audit(sh: &Arc<Shared>, route: Route, model: String, raw: Vec<u8>, pars
     std::thread::spawn(move || {
         let t = Instant::now();
         let r = call_upstream(&sh.agent, &route, &fwd, &raw, sh.cfg.max_response);
-        sh.audits_inflight.fetch_sub(1, Relaxed);
         let mut entry = Map::new();
         entry.insert("mode".into(), json!("serve"));
         entry.insert("routed".into(), json!("lead"));
         complete_audit(&sh, route, model, r, ms(t.elapsed()), parsed, infos, group, served, entry);
+        // released only once the audit is queued (or logged): until then it is outstanding work for `wait_idle` and
+        // shutdown, never a gap between the lead's answer and the learning queue
+        sh.audits_inflight.fetch_sub(1, Relaxed);
     });
 }
 
@@ -2028,16 +2030,16 @@ impl Server {
         if let Some(l) = self.listener.take() {
             l.stop();
         }
-        // outstanding race audits (a late lead answer is a demotion audit and a training example) must land before
-        // the namespaces go; wait for them, bounded, and say what is abandoned
+        // outstanding race lead calls and serve audits (a late lead answer is a demotion audit and a training example)
+        // must land before the namespaces go; wait for them, bounded, and say what is abandoned
         let end = Instant::now() + self.shared.cfg.shutdown_drain;
         loop {
-            let (race, active) = (self.shared.race_inflight.load(Relaxed), self.shared.active.load(Relaxed));
-            if race == 0 && active == 0 {
+            let (race, active, audits) = (self.shared.race_inflight.load(Relaxed), self.shared.active.load(Relaxed), self.shared.audits_inflight.load(Relaxed));
+            if race == 0 && active == 0 && audits == 0 {
                 break;
             }
             if Instant::now() >= end {
-                eprintln!("understudy serve: shutdown abandoned {race} race lead call(s) and {active} unfinished audit/learning task(s) after {:?}", self.shared.cfg.shutdown_drain);
+                eprintln!("understudy serve: shutdown abandoned {race} race lead call(s), {audits} audit(s), and {active} unfinished learning task(s) after {:?}", self.shared.cfg.shutdown_drain);
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
