@@ -87,7 +87,7 @@ Decisions requests, which Understudy reads as System One internally.
 | `systemone` (default) | An endpoint taking `{model, questions, state}` and returning `{answers}`, such as Jev or Rune. Native: the request and response are used as they are. | works today; every benchmark used it |
 | `chat` | An OpenAI-compatible `POST /chat/completions` endpoint, driven by the adapter below. | works today; tested against a fake endpoint and a live one; not benchmarked |
 | `clef` | Cloudflare Workers AI Clef and Clef Flash: a System One body in, the reply unwrapped from Cloudflare's envelope. See [Cloudflare Clef](leads/cloudflare-clef.md). | works today; tested live on 2026-11-02 |
-| `decisions` | The OpenAI Decisions API, `POST /v1/decisions`, for callers that send Decisions requests; `serve` only. See [OpenAI Decisions](leads/openai-decisions.md). | works today; tested against a fake endpoint with responses recorded on 2026-12-01 |
+| `decisions` | The OpenAI Decisions API, `POST /v1/decisions`, for callers that send Decisions requests; `serve` only. See [OpenAI Decisions](leads/openai-decisions.md). | works today; verified live against OpenAI and Fireworks on 2026-12-01 ([providers](#decisions-providers)) |
 | replay | `--replay-lead stream.jsonl`: recorded answers by id, offline. | works today |
 
 ### Config file
@@ -265,6 +265,82 @@ answers teach nothing). A request whose questions have all graduated is answered
 `x-understudy: local`. An `input_image` part makes a request (or, in a question's instructions, that question) opaque:
 forwarded and never learned. A Decisions request to a System One route, or a System One request to a Decisions route, is a 400
 `invalid_request`. The mapping, the state rules, and the limitations are in [OpenAI Decisions](leads/openai-decisions.md).
+
+#### Decisions wire contract
+
+Request fields. Every field goes to the lead as part of the original bytes; the columns say what else reads it.
+
+| request field | read for learning | used by a local answer |
+|---|---|---|
+| `model` | routes the request; part of the namespace | echoed as `model` |
+| `input` | the state ([rules](leads/openai-decisions.md#request-handling)); an `input_image` part or an unknown item or part type makes every question opaque | the state the learners predict from |
+| `questions[].type` | `predicate`, `choice`, or `score`; any other type is opaque | the answer's `type` |
+| `questions[].name` | the question's key; an unnamed question is `#<index>` | the answer's `name` (`null` when unnamed) |
+| `questions[].instructions` | part of the question, so part of the learner's identity | not echoed |
+| `questions[].choices[]` `value`, `description` | the criteria; a value must be a string or a boolean, and unique | `choice` and `probabilities[].value`, typed as sent |
+| `questions[].levels[]` `label`, `description` | the criteria; classes `"0"` to `"k-1"` | `probabilities[].value` (the index) and `label` |
+| `prompt_cache_key`, `prompt_cache_options`, `safety_identifier`, any other field | ignored | ignored |
+
+Request headers.
+
+| request header | what happens |
+|---|---|
+| `Authorization` | forwarded, unless the route has its own key, which replaces it; on a route without one it is the caller identity for the [caller check](security.md#local-answers-and-caller-credentials) |
+| `X-Understudy-Key` | checked by `--require-key-env`; never forwarded (nor an `Authorization` that carried the listener key) |
+| `Content-Encoding` | forwarded with the original bytes; a decoded copy is read |
+| hop-by-hop headers (RFC 9110 7.6.1, and those `Connection` names), `Host`, `Content-Length`, and `Expect` | not forwarded |
+| any other header | forwarded; `Content-Type: application/json` and `Accept-Encoding: identity` are added when absent |
+
+Response fields. A lead response's status, end-to-end headers (every value, including `Retry-After`, `x-request-id`, and
+`x-ratelimit-*`), and body bytes are relayed unchanged, with `x-understudy: lead` added; only a 2xx is read for learning.
+
+| response field | read for learning (2xx only) | in a local answer |
+|---|---|---|
+| `model` | not read | the request's `model` |
+| `answers[]` | matched to questions by position when there is one per question carrying that question's `name`, else by name; an unmatched question teaches nothing | one per question, in question order |
+| `answers[].type` | must be the question's type; `refusal` or another type teaches nothing for that question | the question's type; never `refusal` |
+| `answers[].probability` (predicate) | the `noul` probability; a number in [0, 1] | the probability, at four decimals |
+| `answers[].choice` | must be one of the question's values | the predicted value, typed as in the request |
+| `answers[].probabilities` (choice) | the distribution when it lists every value, each with a number in [0, 1] (a number outside it voids the answer); without a complete list only `choice` is read | one per value, in `choices` order, summing to 1 at four decimals |
+| `answers[].probabilities` (score) | the distribution when it lists every level index, each with a number in [0, 1] (a number outside it voids the answer) | one per level, with `value` and `label`, summing to 1 at four decimals |
+| `answers[].score` | read only without a complete list: the nearest level, when the score is in [0, k-1] | the expected level index, at four decimals |
+| `answers[].confidence` | not read | the top probability (choice and score) |
+| `usage.input_tokens`, `usage.input_tokens_details.cached_tokens`, `usage.output_tokens` | the capture log's `usage` | zeros, with `input_tokens_details`, `output_tokens_details`, and `total_tokens` |
+| any other field | not read | absent |
+
+A local answer's headers are `Content-Type: application/json` and `x-understudy: local`.
+
+#### Decisions errors
+
+The rules of [error passthrough](#error-passthrough) apply. Per error class, through `shadow`, `serve`, and `race`:
+
+| lead response | the caller gets | learned |
+|---|---|---|
+| 400, 403, 404, 422 (for example a choice with one option) | the status, headers, and body unchanged, `x-understudy: lead`; never retried | nothing |
+| 401, or 403, on a route without its own key | the same; the caller's credentials are revoked, so it gets no local answer until the lead accepts them again | nothing |
+| 429 | unchanged, with `Retry-After` and any `x-ratelimit-*` headers; never retried | nothing |
+| 5xx | unchanged | nothing |
+| 2xx with `refusal` answers | unchanged | nothing for the refused questions; the others learn |
+| 2xx answering some questions | unchanged | the answered questions only; a request with an unanswered question is not answered locally until that question graduates |
+| 2xx that is not a Decisions response: not JSON, truncated JSON, no `answers` array (an `answers` object included), or an error body | unchanged | nothing |
+| 2xx with an unusable answer: a value of the wrong type, a probability outside [0, 1], a choice the question does not list, a score outside its levels | unchanged | nothing for that question |
+| a body that ends before its `Content-Length`, or a reset connection | 502 `upstream_unreachable`, `x-understudy: error` | nothing |
+| no response within `--timeout-secs` | 504 `upstream_unreachable` | nothing |
+| a body over `--max-response-mib` | 502 `upstream_response_too_large` | nothing |
+
+An audit of a local answer (`serve`) reads the lead's answer by the same rules: an error or an unusable answer teaches and
+audits nothing, and the caller already has the local answer. An audit's 401 or 403 revokes the caller at once, as one on a
+forwarded request does ([security](security.md#local-answers-and-caller-credentials)). The tests are in `tests/it/decisions.rs`, with the recorded bodies in
+`tests/it/fixtures/decisions/`.
+
+#### Decisions providers
+
+| provider | endpoint | verified | result |
+|---|---|---|---|
+| OpenAI | `https://api.openai.com/v1/decisions`, model `gpt-6-luna` | 2026-12-01, through `serve --mode shadow` (v0.3.0) | works: one predicate, choice, and score request was relayed and all three answers were learned |
+| Fireworks | `https://api.fireworks.ai/inference/v1/decisions`, model `accounts/fireworks/models/rune` | 2026-12-01, directly and through `serve --mode shadow` | works for text input in user messages: the same response shape; validation errors are 422 with a different body; `developer` messages and `input_json` parts are refused |
+
+The details, and what each provider refuses, are in [OpenAI Decisions](leads/openai-decisions.md#providers).
 
 ## Request and response
 

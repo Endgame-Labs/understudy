@@ -45,11 +45,9 @@ public repository under the MIT license. Nothing is published by automation.
 - [ ] **Hosted apt repository.** Today the `.deb` files are release assets only.
 - [ ] **crates.io.** The name `understudy` is taken by a 0.0.0 placeholder, so the crate is not published.
 
-- [ ] **Fix: encoder options without weights.** `auto` with `--layers`, `--attn-layer`, or `--readout` and no encoder weights fails validation (`src/main.rs` ~585-599): the namespace stores a permanent error and never reaches the upgrade. Validate against the full candidate set and keep the options for the encoder tiers. The default (no encoder options) is not affected.
-
 - [ ] **Lead adapters** (see [docs/leads](docs/leads/README.md)).
-  - OpenAI Decisions: verify the adapter against Fireworks' `/inference/v1/decisions`. (Verified live against OpenAI through `serve` in shadow mode on
-    2026-12-01: one synthetic predicate, choice, and score request was relayed and all three answers were learned.)
+  - OpenAI Decisions: verified live against OpenAI and Fireworks on 2026-12-01 ([providers](docs/leads/openai-decisions.md#providers)).
+    Left: on Fireworks, learning to graduation and `serve` mode live; on either, a live `refusal` answer and a live 429.
   - Jev Box and image answers through `serve`: verify the header and `assets` pass-through live.
 - [ ] **Pass-through of unknown paths** (streaming-safe, origin-form targets only, authority pinned, bounded state).
 - [ ] **Live challengers in `auto`.**

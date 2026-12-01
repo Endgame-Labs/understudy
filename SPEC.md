@@ -764,7 +764,11 @@ ordered `answers` back by position (one per question, with the question's `name`
 `probability` to `noul`, `[{value, probability}]` to `probabilities` (all classes present, else the label only, which must be
 one of the question's values), a score's `[{value, label, probability}]` to `probabilities` (else the level nearest `score`,
 which must be in [0, k-1]); refusals, answers of another type, and unusable answers teach nothing. A 2xx that is not a
-Decisions response (no `answers` array) teaches nothing, in a forward and in an audit alike; it is never read as System One. A local answer (`decisions::local_response`) is the Decisions shape: `{model, answers: [...], usage}` in question
+Decisions response (no `answers` array) teaches nothing, in a forward and in an audit alike; it is never read as System One.
+A lead response of any status is relayed with its status, end-to-end headers (`Retry-After` and `x-ratelimit-*` included),
+and body unchanged, and never retried; only a 2xx is read for learning. A body cut off before its `Content-Length`, or a
+reset connection, is a 502 `upstream_unreachable`. A 401 or 403 on a forwarded request revokes the caller; one on an audit
+does not. The field-by-field wire contract and the error classes are in docs/api.md ("Decisions wire contract"). A local answer (`decisions::local_response`) is the Decisions shape: `{model, answers: [...], usage}` in question
 order, with `name` (`null` when unnamed), `probability` for a predicate, `choice` (typed as in the request),
 `probabilities: [{value, probability}]` in `choices` order and `confidence` for a choice, `score`,
 `probabilities: [{value, label, probability}]` and `confidence` for a score, and zero usage with `input_tokens_details`,

@@ -2,12 +2,13 @@
 
 **STATUS: available.** `understudy serve` takes native Decisions requests on `POST /v1/decisions`, forwards them to the
 Decisions endpoint unchanged, learns from the ordered answers, and answers graduated requests locally in the Decisions shape.
-Tested against a fake endpoint in `tests/it/decisions.rs`, with response fixtures recorded from the real API on 2026-12-01.
+Tested against a fake endpoint in `tests/it/decisions.rs` (the success path and every error class), with response fixtures
+recorded from OpenAI and Fireworks on 2026-12-01 ([providers](#providers)).
 
 OpenAI's [guide](https://developers.openai.com/api/docs/guides/decisions.md) and
 [reference](https://developers.openai.com/api/reference/resources/decisions/methods/create) describe the API:
-`POST https://api.openai.com/v1/decisions`, model `gpt-6-luna` (the only one), `Authorization: Bearer`. Fireworks documents an
-OpenAI-shaped `/inference/v1/decisions` too; any lead URL whose path ends in `/decisions` gets the same adapter.
+`POST https://api.openai.com/v1/decisions`, model `gpt-6-luna` (the only one), `Authorization: Bearer`. Fireworks serves the
+same API at `/inference/v1/decisions` with its Rune model; any lead URL whose path ends in `/decisions` gets the same adapter.
 
 ## Caller
 
@@ -115,15 +116,48 @@ never a `refusal`.
   only.
 - **Refusals.** The lead's refusals are relayed and never learned, so a question the lead often refuses graduates slowly.
 
-## Tested 2026-12-01
+## Providers
 
-Through a key-injecting proxy on the test machine, with synthetic inputs ("is this support ticket urgent?"):
+Any lead URL whose path ends in `/decisions` gets this adapter. Verified providers:
+
+| provider | endpoint | model | verified | result |
+|---|---|---|---|---|
+| OpenAI | `https://api.openai.com/v1/decisions` | `gpt-6-luna` | 2026-12-01 | works |
+| Fireworks | `https://api.fireworks.ai/inference/v1/decisions` | `accounts/fireworks/models/rune` | 2026-12-01 | works for text input in user messages |
+
+The recorded bodies are the fixtures in `tests/it/fixtures/decisions/` (Fireworks' as `fireworks.*`, with `request_id`
+removed). The error classes each provider can return, and what Understudy does with them, are in the
+[API reference](../api.md#decisions-errors).
+
+### OpenAI
+
+Tested 2026-12-01 through a key-injecting proxy on the test machine, with synthetic inputs ("is this support ticket urgent?"):
 
 - A request with a `predicate`, a `choice`, and a `score`: 200, answers in question order with `name`, `probability`,
   `probabilities: [{value, probability}]` (plus `label` for a score), and `confidence`; `usage` with `input_tokens_details`,
   `output_tokens_details`, and `total_tokens`; no `id` or `object` field.
-- A messages `input` with `input_json`, an unnamed predicate, and a choice with boolean values: `"name": null` and boolean
-  `choice` and `value` fields.
+- A messages `input` with a `developer` message, `input_json`, an unnamed predicate, and a choice with boolean values:
+  `"name": null` and boolean `choice` and `value` fields.
 - A choice with one option: 400 `invalid_request_error` with `param` and `code`. Duplicate names: 400 (names must be unique).
+- Through `understudy serve --mode shadow` (v0.3.0): one synthetic predicate, choice, and score request was relayed and all
+  three answers were learned.
 
-The responses are the fixtures in `tests/it/fixtures/decisions/`.
+### Fireworks
+
+Tested 2026-12-01 through the test machine's key-injecting proxy for `api.fireworks.ai`, with synthetic inputs, five calls:
+
+- The same predicate, choice, and score request as for OpenAI, with model `accounts/fireworks/models/rune`: 200 with the same
+  shape as OpenAI's (answers in question order, `name`, `probability`, `probabilities`, `label` for a score, `confidence`, and
+  the same `usage` fields). One difference: a choice's `confidence` is not its top probability (0.869 next to a top
+  probability of 0.913). Understudy does not read `confidence`, and a local answer sets it to the top probability, as OpenAI does.
+- A user message with one `input_text` part, an unnamed predicate, and a choice with boolean values, through
+  `understudy serve --mode shadow`: 200, `x-understudy: lead`, `"name": null` and boolean values as with OpenAI, and both answers
+  learned (`learning: learned` in the capture log).
+- A choice with one option: 422 with `{"error": {"message", "param": null, "code": "UNPROCESSABLE_ENTITY", "type": "error"},
+  "request_id"}`, where OpenAI returns a 400.
+- A `developer` message in `input`: 422 "only user messages are supported in input".
+- An `input_json` part: 422 `unsupported content part "input_json"`, relayed unchanged through `serve`.
+
+No adapter change was needed: the response shape is the same, and the inputs Fireworks refuses get its own 422s, which are
+relayed and teach nothing. Fireworks also serves Rune as a System One lead at `/inference/v1/systemone` ([Fireworks Rune](fireworks-rune.md)).
+Not tested on Fireworks: learning to graduation, `serve` mode, `refusal` answers, rate limits, and images.
