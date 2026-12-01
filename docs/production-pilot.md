@@ -427,8 +427,30 @@ understudy serve --mode forward <the same flags>     # pass-through and capture 
 ```
 
 The snapshots stay on disk, so a later return to `serve` resumes with what was learned. Without a restart, the caller or
-load balancer can send the share back to the shadow instance, or call the lead directly. There is no per-question switch:
-to keep one question off local answers while others stay local, send that question's requests to the lead directly.
+load balancer can send the share back to the shadow instance, or call the lead directly.
+
+### Per-question rollback
+
+`--question-policy FILE` controls local answers per question, by the `spec_hash` that `/status` and the capture log show,
+and is re-read within a second of the file changing, without a restart:
+
+```text
+# policy.txt: approve|forward [MODEL] SPEC_HASH
+approve 3f2a9c0d1e7b4a56                 # passed its evaluation: may answer locally
+forward 9b1c4d2e5f6a7b80                 # regressed: always the lead
+approve jev-latest 5d0e1f2a3b4c6d78      # for one model only
+```
+
+- `forward` keeps a question off local answers while the others in the namespace stay local. A request that asks it
+  (alone or with other questions) is forwarded whole, and the question keeps learning from the lead's answers.
+- With `--require-approval`, only approved questions answer locally: a question that graduated statistically but has not
+  passed the evaluation above is forwarded until its line is added. Without it, a question with no line answers once it
+  graduates, as before.
+- A file that does not parse is not applied: the previous rules stay in force, `serve` logs the error, and
+  `question_policy.reload_error` in `/status` shows it. At startup it stops `serve`.
+- `/status` shows each learner's `policy` (`approved`, `forward`, `auto`, or `unapproved`), and `policy_forwarded` counts the
+  requests the rules forwarded (also `policy_forwarded: true` on their capture lines).
+
 Rehearse the rollback during the canary, and time it.
 
 ## Monitoring
@@ -448,11 +470,13 @@ The counters count since the process started.
 | `race_local`, `race_lead`, `race_capped` | in `race`, who answered first; capped requests behaved as in `serve` |
 | `local_unverified`, `unauthorized` | callers forwarded because the lead has not accepted them recently; requests refused for a missing listener key |
 | `local_busy` | requests forwarded because the namespace's worker held it past `--local-wait-ms` (rare: refits and saves do not hold it) |
+| `policy_forwarded`, `question_policy.reload_error` | requests forwarded by `--question-policy`, and a policy file that failed to load |
 | `learn_dropped`, `post_dropped`, `learn_errors` | lost training examples, capture lines, or audits; a growing count means the queues cannot keep up |
 | `upstream_errors`, `response_too_large`, `rejected` | lead failures, passed through to callers, and requests Understudy refused (an unknown path, an invalid body, or an unknown model) |
 | `namespaces_refused`, `learners_refused` | traffic past `--max-namespaces` or `--max-learners`, forwarded and never learned |
 | `namespaces[].error` | a snapshot that was refused (another upstream, or different learning flags); that namespace forwards everything |
 | `namespaces[].learners[].state` | `learning`, `graduated`, `demoted`, or `lead_only` per question (`spec_hash`) |
+| `namespaces[].learners[].policy` | with `--question-policy`: `approved`, `forward`, `auto`, or `unapproved` per question |
 
 `understudy status --snapshot snapshots/<namespace>` prints each question's mode, threshold, cross-validated agreement and
 coverage, and its audit window (`audits.n`, `audits.agreement`) from the saved snapshot.

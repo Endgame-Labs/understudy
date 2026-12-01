@@ -8,11 +8,18 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Added
 
-- CI and `scripts/set-version` run `scripts/check-root`, which fails when the repository root holds a file or directory
-  that is not on its allowlist, so a scratch file cannot reach a release commit again. (#46)
-- `--require-tenant`: with `--tenant-header`, a request without the tenant header is refused with a 400 instead of sharing
-  the namespace without a tenant. `docs/security.md` has a new Tenants section: the header partitions learning but is taken
-  as sent, and a gateway that strips it, authenticates the caller, and sets it makes it an identity. (#51)
+- `--question-policy FILE`: per-question serving rules by spec hash, optionally per model. `forward` keeps a question off
+  local answers while the others stay local, `approve` allows one, and with `--require-approval` only approved questions
+  answer locally. A request with a refused question is forwarded whole and still learned from. The file is re-read within
+  a second of changing, with no restart; a file that does not parse keeps the previous rules and shows the error in
+  `/status`. `/status` shows each learner's `policy` and counts `policy_forwarded`. (#41)
+- A wire contract for the OpenAI Decisions adapter in [docs/api.md](docs/api.md#decisions-wire-contract): for each request
+  and response field and header, what is passed through, what is read for learning, and what a local answer carries, and what
+  happens on each error class. Fixture-based tests cover every class (400, 401, 403, 404, 422, 429 with `Retry-After`, 5xx,
+  refusals, partial, malformed, and cut-off answers): each is relayed unchanged and teaches nothing. (#54)
+- Provider verification notes for the Decisions adapter. Fireworks' `/inference/v1/decisions` (model
+  `accounts/fireworks/models/rune`) was verified live on 2026-12-01: the same response shape as OpenAI's, for text input in
+  user messages; it refuses `developer` messages and `input_json` parts with a 422. (#54)
 
 ### Changed
 
@@ -25,12 +32,27 @@ The release steps are in [RELEASING.md](RELEASING.md).
   draws, so it prints the same result on every run: 325 of 600 requests answered locally, the first at request 102,
   97.2% agreement with the lead, and 96.2% accuracy against 95.8% for the lead alone. `understudy demo send` sends at most
   200 requests per second (`--rate`), and the docs quote its result as a range. (#44)
+
+### Fixed
+
+- A 2xx from a Decisions lead that is not a Decisions response (an `answers` object in place of the array, say) is no longer
+  read as a System One response and learned, in a forward or an audit. A choice answer that names a value the question does
+  not list, or a score outside the question's levels, now teaches nothing; before, such a score was learned as the nearest end
+  level. (#54)
+
 ## [0.3.1] - 2026-12-01
+
 Security and correctness fixes: a revoked key stops getting local answers at once, the caller check and tenant header
 are tighter, a namespace that can never learn fails startup or `/healthz` instead of looking healthy, and the documented
 no-write trial writes nothing.
-- `GET /healthz` returns a 503 that names the route and model of each namespace that can never learn (its learners could
-  not be built), instead of `200 ok`. The error text stays in `GET /status`. (#45)
+
+### Added
+
+- CI and `scripts/set-version` run `scripts/check-root`, which fails when the repository root holds a file or directory
+  that is not on its allowlist, so a scratch file cannot reach a release commit again. (#46)
+- `--require-tenant`: with `--tenant-header`, a request without the tenant header is refused with a 400 instead of sharing
+  the namespace without a tenant. `docs/security.md` has a new Tenants section: the header partitions learning but is taken
+  as sent, and a gateway that strips it, authenticates the caller, and sets it makes it an identity. (#51)
 
 ### Removed
 
@@ -61,10 +83,11 @@ no-write trial writes nothing.
   the deep and net tiers that join when the model loads, and held for those tiers. A combination no candidate can use
   (for example `--candidates keywords,shape --layers 4,8,12`, or an `--attn-layer` outside `--layers`) stops `serve` at
   startup with the error. (#45)
-- A 2xx from a Decisions lead that is not a Decisions response (an `answers` object in place of the array, say) is no longer
-  read as a System One response and learned, in a forward or an audit. A choice answer that names a value the question does
-  not list, or a score outside the question's levels, now teaches nothing; before, such a score was learned as the nearest end
-  level. (#54)
+
+### Changed
+
+- `GET /healthz` returns a 503 that names the route and model of each namespace that can never learn (its learners could
+  not be built), instead of `200 ok`. The error text stays in `GET /status`. (#45)
 
 ### Security
 

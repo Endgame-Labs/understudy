@@ -789,6 +789,17 @@ and a refused local answer is forwarded and counted in `local_unverified` (`call
 `serve` and `race` alike. `--no-caller-check` turns
 this off. A route with its own key answers every caller locally.
 
+**Per-question serving rules.** `--question-policy FILE` (`src/policy.rs`) holds lines `approve|forward [MODEL] SPEC_HASH`
+(`#` comments, blank lines skipped; a spec hash is 16 hex digits, the learner's `spec_hash`; a MODEL scopes the rule to that
+model). In `serve` and `race` a request is answered locally only when every question's verdict allows it: `forward` (wins
+over `approve`) never does; `approve` does; a question with no rule does unless `--require-approval` (which needs
+`--question-policy`) is set. A refused request is forwarded whole, still learned from, counted in `policy_forwarded`, and
+marked `policy_forwarded: true` in its capture line; `shadow`'s `would_answer_local` ignores the rules. The file is
+re-read within a second of its modification time changing (`Server::reload_policy` reloads at once); a file that does not
+parse stops `serve` at startup and, on a reload, leaves the previous rules in force with the error in `/status`
+(`question_policy: {file, rules, require_approval, reload_error}`). Each learner in `/status` carries its `policy`
+(`approved`, `forward`, `auto`, or `unapproved`) when a policy file is set.
+
 **Forwarding is transparent.** The original request bytes go upstream once (no internal retries, no redirects: callers
 retry and have their own deadlines). The upstream's status, body bytes, `Content-Type`, `Retry-After`, and other
 headers (e.g. `fireworks-server-processing-time`) come back unchanged, whatever the status: 400 `max_tokens_exceeded`,

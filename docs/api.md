@@ -575,6 +575,8 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--no-caller-check` | off | answer every caller locally on every route |
 | `--tenant-header NAME` | off | keep tenants apart: each value of this request header gets its own namespace, learners, and snapshot (requests without it share one, and a request with it more than once is a 400); without it, all callers of a route and model share learners ([how it works](how-it-works.md#namespaces-and-learners), [security](security.md#tenants)) |
 | `--require-tenant` | off | with `--tenant-header`, refuse a request without the header (400) instead of giving it the shared namespace |
+| `--question-policy FILE` | off | per-question rules, `approve\|forward [MODEL] SPEC_HASH` per line: `forward` keeps a question from local answers, `approve` allows it; re-read when the file changes ([production pilot](production-pilot.md#per-question-rollback)) |
+| `--require-approval` | off | with `--question-policy`, answer locally only approved questions |
 
 A request header `x-understudy-group: G` makes the request's examples group `G` for cross-validation, so one game or
 conversation is never split across folds.
@@ -610,7 +612,7 @@ curl -s http://127.0.0.1:8787/status
   "learn_queued": 1228, "learn_dropped": 0, "learned": 1228, "learn_errors": 0,
   "audits": 58, "audits_skipped": 0, "local_busy": 2,
   "namespaces_refused": 0, "learners_refused": 0, "post_dropped": 0, "response_too_large": 0,
-  "unauthorized": 0, "local_unverified": 3,
+  "unauthorized": 0, "local_unverified": 3, "policy_forwarded": 0, "question_policy": null,
   "namespaces": [
     {
       "namespace": "jev__jev-latest-3fa1c2",

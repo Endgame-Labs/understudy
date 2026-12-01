@@ -28,6 +28,7 @@ pub mod readout;
 pub mod replay;
 pub mod rng;
 pub mod rules;
+pub mod policy;
 pub mod serve;
 pub mod simd;
 pub mod stats;

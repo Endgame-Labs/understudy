@@ -2762,3 +2762,107 @@ fn a_slow_refit_does_not_hold_the_namespace_from_requests() {
     assert!(sent_in > Duration::from_millis(600), "the stream outlasted the refit ({sent_in:?})");
     assert_eq!(srv.status()["local_busy"], 0, "no request waited out a refit");
 }
+
+// ---- per-question serving controls (#41) -------------------------------------------------------------------------
+
+fn spec2() -> Value {
+    json!({
+        "decision": choice("Which way?", &[("Héal ✨", "heal up"), ("Tune up", "upgrade a card")]),
+        "other": choice("Is it bad?", &[("bad", "it is bad"), ("fine", "it is fine")]),
+    })
+}
+
+/// (status, x-understudy) for one request with the given questions.
+fn ask_with(srv: &Server, questions: Value) -> (u16, Option<String>) {
+    let out = post(srv.addr, &request(RUNE, "alpha error error beta error", questions));
+    (out.status, out.h("x-understudy").map(String::from))
+}
+
+#[test]
+fn question_policy_forwards_or_approves_questions_by_spec_hash_and_reloads_without_a_restart() {
+    for mode in [ServeMode::Serve, ServeMode::Race] {
+        // the lead is slow once the questions have graduated, so race's local answer wins when it is allowed
+        let delay = Arc::new(AtomicU64::new(0));
+        let up = Fake::start(slowable(&delay));
+        let dir = tmp("policy");
+        let file = dir.join("policy.txt");
+        std::fs::write(&file, "# nothing yet\n").unwrap();
+        let mut c = config(mode, &up.url(), &up.url());
+        c.question_policy = Some(file.clone());
+        let srv = start(c).unwrap();
+        teach(&srv, RUNE, 200, 8, &spec2);
+        let ls = learners(&srv, "rune", RUNE);
+        assert!(ls.iter().all(|l| l.1 == "graduated"), "{ls:?}");
+        let hash = |q: &str| {
+            let one = json!({q: spec2()[q].clone()});
+            let k = understudy::question::Question::from_wire(&one[q], None).unwrap().key();
+            assert!(ls.iter().any(|l| l.0 == k));
+            k
+        };
+        let (a, b) = (hash("decision"), hash("other"));
+        delay.store(if mode == ServeMode::Race { 300 } else { 0 }, Ordering::Relaxed);
+        let only = |q: &str| json!({q: spec2()[q].clone()});
+        assert_eq!(ask_with(&srv, spec2()), (200, Some("local".into())), "{mode:?}: no rules: automatic serving");
+        // forward one question: it, and any request that carries it, goes to the lead; the other still answers locally
+        std::fs::write(&file, format!("forward {b}\n")).unwrap();
+        srv.reload_policy().unwrap();
+        assert_eq!(ask_with(&srv, only("decision")), (200, Some("local".into())), "{mode:?}");
+        assert_eq!(ask_with(&srv, only("other")), (200, Some("lead".into())), "{mode:?}");
+        assert_eq!(ask_with(&srv, spec2()), (200, Some("lead".into())), "{mode:?}: a mixed batch is forwarded whole");
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        let st = srv.status();
+        assert_eq!(st["policy_forwarded"], 2);
+        let pol: Vec<(String, String)> = st["namespaces"][0]["learners"].as_array().unwrap().iter().map(|l| (l["spec_hash"].as_str().unwrap().to_string(), l["policy"].as_str().unwrap().to_string())).collect();
+        assert!(pol.contains(&(a.clone(), "auto".into())) && pol.contains(&(b.clone(), "forward".into())), "{pol:?}");
+        // forwarded questions keep learning
+        delay.store(0, Ordering::Relaxed);
+        let before = learners(&srv, "rune", RUNE).iter().find(|l| l.0 == b).unwrap().2;
+        teach(&srv, RUNE, 20, 99, &|| only("other"));
+        assert!(learners(&srv, "rune", RUNE).iter().find(|l| l.0 == b).unwrap().2 > before, "{mode:?}: still learning");
+        drop(srv);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn require_approval_serves_only_approved_questions_and_a_bad_reload_keeps_the_rules() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let dir = tmp("approval");
+    let file = dir.join("policy.txt");
+    std::fs::write(&file, "").unwrap();
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.question_policy = Some(file.clone());
+    c.require_approval = true;
+    let srv = start(c).unwrap();
+    teach(&srv, RUNE, 200, 8, &spec2);
+    let ls = learners(&srv, "rune", RUNE);
+    assert!(ls.iter().all(|l| l.1 == "graduated"), "{ls:?}");
+    let only = |q: &str| json!({q: spec2()[q].clone()});
+    let a = understudy::question::Question::from_wire(&spec2()["decision"], None).unwrap().key();
+    assert_eq!(ask_with(&srv, only("decision")), (200, Some("lead".into())), "graduated but not approved");
+    // approve one question (scoped to this model), picked up from the file within a couple of seconds, no restart
+    std::thread::sleep(Duration::from_millis(1100)); // a new modification time on coarse file systems
+    std::fs::write(&file, format!("approve {RUNE} {a}\n")).unwrap();
+    let t = Instant::now();
+    while ask_with(&srv, only("decision")).1.as_deref() != Some("local") {
+        assert!(t.elapsed() < Duration::from_secs(5), "the changed file was not reloaded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(ask_with(&srv, only("other")), (200, Some("lead".into())));
+    assert_eq!(ask_with(&srv, spec2()), (200, Some("lead".into())), "one unapproved question forwards the request");
+    // a bad file: the error is reported and the approved question keeps answering
+    std::fs::write(&file, "approve not-a-hash\n").unwrap();
+    assert!(srv.reload_policy().is_err());
+    assert_eq!(ask_with(&srv, only("decision")), (200, Some("local".into())));
+    let st = srv.status();
+    assert!(st["question_policy"]["reload_error"].as_str().unwrap().contains("line 1"), "{st}");
+    assert_eq!(st["question_policy"]["rules"], 1);
+    drop(srv);
+    // a bad file at startup stops serve
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.question_policy = Some(file.clone());
+    assert!(start(c).is_err());
+    // the flags: --require-approval needs --question-policy
+    assert!(Wrap::try_parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-approval"]).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -23,6 +23,7 @@ use crate::clef::{self, ClefError, ClefSpec};
 use crate::config::{self, Config, LeadKind};
 use crate::decisions;
 use crate::lead::Lead;
+use crate::policy::{Policy, PolicyFile};
 use crate::proxy::Proxy;
 use crate::question::{Question, hex};
 use crate::understudent::Pred;
@@ -37,7 +38,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -191,6 +192,13 @@ pub struct ServeArgs {
     /// is taken as sent: put `serve` behind a gateway that strips it from callers, authenticates them, and sets it.
     #[arg(long, requires = "tenant_header")]
     pub require_tenant: bool,
+    /// Per-question serving rules (`approve|forward [MODEL] SPEC_HASH`, one per line): `forward` keeps a question from
+    /// being answered locally, `approve` allows it. Reloaded when the file changes, without a restart.
+    #[arg(long, value_name = "FILE")]
+    pub question_policy: Option<PathBuf>,
+    /// With `--question-policy`: answer locally only questions the file approves (others are forwarded and keep learning).
+    #[arg(long, requires = "question_policy")]
+    pub require_approval: bool,
 }
 
 /// A way to build a namespace's `Proxy` (a fresh one, or the snapshot in the given directory) around the stash lead.
@@ -271,6 +279,10 @@ pub struct ServeConfig {
     pub tenant_header: Option<String>,
     /// Refuse requests without the tenant header (`--require-tenant`).
     pub require_tenant: bool,
+    /// Per-question serving rules (`--question-policy`), and whether only approved questions answer locally
+    /// (`--require-approval`).
+    pub question_policy: Option<PathBuf>,
+    pub require_approval: bool,
     /// Seed the draws that pick which local answers are audited, so a run with the same traffic audits the same
     /// requests (`understudy demo run`). None draws from a random seed.
     pub audit_seed: Option<u64>,
@@ -313,6 +325,8 @@ impl ServeConfig {
             caller_ttl: Some(Duration::from_secs(600)),
             tenant_header: None,
             require_tenant: false,
+            question_policy: None,
+            require_approval: false,
             audit_seed: None,
             factory,
             upgrade: None,
@@ -428,6 +442,8 @@ impl ServeArgs {
         c.caller_ttl = (!self.no_caller_check).then(|| Duration::from_secs(self.caller_check_secs));
         c.tenant_header = self.tenant_header.clone();
         c.require_tenant = self.require_tenant;
+        c.question_policy = self.question_policy.clone();
+        c.require_approval = self.require_approval;
         Ok(c)
     }
 }
@@ -468,6 +484,8 @@ struct Stats {
     response_too_large: AtomicU64,
     /// Requests without the listener key (`--require-key-env`), answered 401.
     unauthorized: AtomicU64,
+    /// Requests forwarded because `--question-policy` does not let one of their questions be answered locally.
+    policy_forwarded: AtomicU64,
     /// Requests that could have been answered locally but were forwarded, because the lead had not accepted the caller's
     /// credentials recently.
     local_unverified: AtomicU64,
@@ -675,6 +693,11 @@ struct Shared {
     active: Arc<AtomicUsize>,
     /// Callers whose credentials the lead accepted, and when: a hash of route, model, tenant, and `Authorization` value.
     callers: Mutex<HashMap<[u8; 32], Instant>>,
+    /// `--question-policy`: the rules in force, the file they came from, and the last reload error (the previous rules
+    /// stay in force after a failed reload).
+    policy: RwLock<Option<Arc<Policy>>>,
+    policy_file: Mutex<Option<PolicyFile>>,
+    policy_error: Mutex<Option<String>>,
 }
 
 /// Most remembered callers; past it, expired entries are dropped, then the oldest.
@@ -720,6 +743,32 @@ impl Shared {
             self.active.fetch_sub(1, Relaxed);
             self.stats.post_dropped.fetch_add(1, Relaxed);
         }
+    }
+
+    /// Re-read `--question-policy`. On an error the rules in force stay, and the error is shown in `/status`.
+    fn reload_policy(&self) -> Result<()> {
+        let mut g = self.policy_file.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(f) = g.as_mut() else { return Ok(()) };
+        match f.load() {
+            Ok(p) => {
+                eprintln!("understudy serve: question policy {} reloaded: {} rules", f.path.display(), p.rules());
+                *self.policy.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(p));
+                *self.policy_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("understudy serve: question policy not reloaded, the previous rules stay in force: {e:#}");
+                *self.policy_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
+                Err(e)
+            }
+        }
+    }
+
+    /// Whether `--question-policy` lets every question of the request be answered locally (always, without one).
+    fn policy_allows(&self, model: &str, infos: &[QInfo]) -> bool {
+        let g = self.policy.read().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = g.as_ref() else { return true };
+        infos.iter().all(|i| p.verdict(model, &i.spec_hash).allows())
     }
 
     /// Whether a local answer may go to this caller on this route: always when the route sends its own key (the lead never
@@ -1313,6 +1362,8 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let mode = sh.cfg.mode;
     let caller = caller_id(&route, &model, &client_headers);
     let local_ok = sh.may_answer_locally(&route, &caller);
+    // `--question-policy`: a question it does not let answer locally forwards the whole request (and it still learns)
+    let policy_ok = sh.cfg.question_policy.is_none() || !matches!(mode, ServeMode::Serve | ServeMode::Race) || sh.policy_allows(&model, &question_infos(&parsed));
     let parsed = Arc::new(parsed);
     let mut entry = Map::new();
     entry.insert("ts".into(), json!(iso_now()));
@@ -1326,6 +1377,10 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     }
     if let Some(g) = &group {
         entry.insert("group".into(), json!(g));
+    }
+    if !policy_ok {
+        sh.stats.policy_forwarded.fetch_add(1, Relaxed);
+        entry.insert("policy_forwarded".into(), json!(true));
     }
     // Work after the response is on the wire: capture logging, queueing for the learners, audits.
     let work = |sh: &Arc<Shared>, f: Box<dyn FnOnce() + Send>| -> Option<After> {
@@ -1342,7 +1397,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             sh.stats.race_capped.fetch_add(1, Relaxed);
             entry.insert("race_capped".into(), json!(true));
         } else {
-            raced = Some(Race::start(sh, &route, &model, &fwd, &raw, &parsed, local_ok));
+            raced = Some(Race::start(sh, &route, &model, &fwd, &raw, &parsed, local_ok, policy_ok));
         }
     }
     let mut local_ms: Option<f64> = None;
@@ -1424,7 +1479,9 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let mut infos: Option<Vec<QInfo>> = race_infos;
     if mode == ServeMode::Serve || (mode == ServeMode::Race && entry.contains_key("race_capped")) {
         let qi = question_infos(&parsed);
-        let local = if local_ok {
+        let local = if !policy_ok {
+            None
+        } else if local_ok {
             try_local(sh, &route, &model, &parsed, &qi)
         } else {
             if try_local(sh, &route, &model, &parsed, &qi).is_some() {
@@ -1634,7 +1691,8 @@ struct Race {
 
 impl Race {
     /// Start the lead call (counted in `race_inflight` by the caller, released when it ends) and the local computation.
-    fn start(sh: &Arc<Shared>, route: &Route, model: &str, fwd: &[(String, String)], raw: &[u8], parsed: &Arc<Value>, local_ok: bool) -> Race {
+    #[allow(clippy::too_many_arguments)]
+    fn start(sh: &Arc<Shared>, route: &Route, model: &str, fwd: &[(String, String)], raw: &[u8], parsed: &Arc<Value>, local_ok: bool, policy_ok: bool) -> Race {
         let (tx, rx) = std::sync::mpsc::channel();
         let started = Instant::now();
         let infos = question_infos(parsed);
@@ -1652,7 +1710,7 @@ impl Race {
             let (sh, route, model, parsed, infos) = (sh.clone(), route.clone(), model.to_string(), parsed.clone(), infos.clone());
             std::thread::spawn(move || {
                 let t = Instant::now();
-                let ans = try_local(&sh, &route, &model, &parsed, &infos);
+                let ans = if policy_ok { try_local(&sh, &route, &model, &parsed, &infos) } else { None };
                 let withheld = !local_ok && ans.is_some();
                 let _ = tx.send(Ev::Local(if local_ok { ans } else { None }, ms(t.elapsed()), withheld));
             });
@@ -1834,6 +1892,7 @@ fn healthz(sh: &Arc<Shared>) -> http::Response {
 
 fn status_json(sh: &Arc<Shared>) -> Value {
     let s = &sh.stats;
+    let policy = sh.policy.read().unwrap_or_else(|e| e.into_inner()).clone();
     let nss: Vec<Value> = sh
         .nss
         .lock()
@@ -1841,7 +1900,21 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         .values()
         .map(|ns| {
             let learners = match ns.core.proxy.try_lock() {
-                Ok(g) => g.as_ref().map(|p| p.understudents.iter().map(|u| json!({"spec_hash": u.key, "state": u.state(), "examples": u.examples.len(), "type": u.question.qtype})).collect::<Vec<_>>()).into(),
+                Ok(g) => g
+                    .as_ref()
+                    .map(|p| {
+                        p.understudents
+                            .iter()
+                            .map(|u| {
+                                let mut v = json!({"spec_hash": u.key, "state": u.state(), "examples": u.examples.len(), "type": u.question.qtype});
+                                if let Some(pol) = policy.as_ref() {
+                                    v["policy"] = json!(pol.verdict(&ns.core.model, &u.key).name());
+                                }
+                                v
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .into(),
                 Err(_) => json!("busy"),
             };
             json!({"namespace": ns.core.key, "route": ns.core.route, "model": ns.core.model, "identity": ns.core.identity, "error": ns.core.error.lock().unwrap_or_else(|e| e.into_inner()).clone(), "pending": ns.core.pending.load(Relaxed), "fit_version": ns.core.fit_version.load(Relaxed), "learners": learners})
@@ -1856,7 +1929,13 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         "race_local": s.race_local.load(Relaxed), "race_lead": s.race_lead.load(Relaxed), "race_capped": s.race_capped.load(Relaxed), "race_inflight": sh.race_inflight.load(Relaxed),
         "local_busy": s.local_busy.load(Relaxed), "namespaces_refused": s.ns_refused.load(Relaxed), "learners_refused": s.learners_refused.load(Relaxed),
         "post_dropped": s.post_dropped.load(Relaxed), "response_too_large": s.response_too_large.load(Relaxed),
-        "unauthorized": s.unauthorized.load(Relaxed), "local_unverified": s.local_unverified.load(Relaxed), "namespaces": nss,
+        "unauthorized": s.unauthorized.load(Relaxed), "local_unverified": s.local_unverified.load(Relaxed),
+        "policy_forwarded": s.policy_forwarded.load(Relaxed),
+        "question_policy": sh.cfg.question_policy.as_ref().map(|f| json!({
+            "file": f.display().to_string(), "rules": policy.as_ref().map(|p| p.rules()), "require_approval": sh.cfg.require_approval,
+            "reload_error": sh.policy_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        })),
+        "namespaces": nss,
     })
 }
 
@@ -2212,7 +2291,30 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
         post: Mutex::new(Some(post_tx)),
         active: Arc::new(AtomicUsize::new(0)),
         callers: Mutex::new(HashMap::new()),
+        policy: RwLock::new(None),
+        policy_file: Mutex::new(None),
+        policy_error: Mutex::new(None),
     });
+    if let Some(path) = shared.cfg.question_policy.clone() {
+        let mut f = PolicyFile::new(&path, shared.cfg.require_approval);
+        let p = f.load()?;
+        eprintln!("understudy serve: question policy {}: {} rules{}", path.display(), p.rules(), if p.require_approval { ", approval required" } else { "" });
+        *shared.policy.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(p));
+        *shared.policy_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+        // reload when the file changes (an edit, or a new file renamed over it); the thread ends with the server
+        let weak = Arc::downgrade(&shared);
+        std::thread::Builder::new()
+            .name("understudy-policy".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(sh) = weak.upgrade() else { return };
+                let changed = sh.policy_file.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|f| f.mtime() != f.seen);
+                if changed {
+                    let _ = sh.reload_policy();
+                }
+            })
+            .context("spawning the policy watcher")?;
+    }
     let post_rx = Arc::new(Mutex::new(post_rx));
     let helpers = (0..2)
         .map(|i| {
@@ -2261,6 +2363,12 @@ impl Server {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Re-read `--question-policy` now (it is also re-read within a second of the file changing). On an error the rules
+    /// in force stay.
+    pub fn reload_policy(&self) -> Result<()> {
+        self.shared.reload_policy()
     }
 
     /// Run `f` with a namespace's proxy locked (as a refit holds it). None when the namespace doesn't exist or its
