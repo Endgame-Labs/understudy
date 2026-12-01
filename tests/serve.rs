@@ -2058,3 +2058,41 @@ fn a_restart_during_a_lead_outage_answers_graduated_questions_from_the_snapshot(
     drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// ---- private files (#37) ----------------------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn the_capture_log_and_snapshots_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let dir = tmp("private");
+    // a capture log left world-readable by an older version is tightened too
+    std::fs::write(dir.join("capture.jsonl"), b"").unwrap();
+    std::fs::set_permissions(dir.join("capture.jsonl"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.capture = Some(dir.join("capture.jsonl"));
+    c.snapshot_dir = Some(dir.join("snaps"));
+    let srv = start(c).unwrap();
+    teach(&srv, RUNE, 60, 4, &spec);
+    srv.stop();
+    assert_eq!(mode(&dir.join("capture.jsonl")), 0o600);
+    assert_eq!(mode(&dir.join("snaps")), 0o700);
+    let mut files = 0;
+    let mut walk = vec![dir.join("snaps")];
+    while let Some(d) = walk.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                assert_eq!(mode(&p), 0o700, "{}", p.display());
+                walk.push(p);
+            } else {
+                assert_eq!(mode(&p), 0o600, "{}", p.display());
+                files += 1;
+            }
+        }
+    }
+    assert!(files >= 3, "snapshot.json, a fit, and encodings were written");
+    std::fs::remove_dir_all(dir).unwrap();
+}

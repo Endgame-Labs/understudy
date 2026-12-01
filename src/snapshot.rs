@@ -93,7 +93,7 @@ pub fn write_safetensors(path: &Path, tensors: &[(&str, Vec<usize>, Arr)], meta:
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp).with_context(|| tmp.display().to_string())?;
+    let mut f = crate::private::create(&tmp).with_context(|| tmp.display().to_string())?;
     f.write_all(bytes).and_then(|()| f.sync_all()).with_context(|| tmp.display().to_string())?;
     drop(f);
     std::fs::rename(&tmp, path).with_context(|| path.display().to_string())?;
@@ -354,11 +354,12 @@ pub fn read_meta(dir: &Path) -> Result<Value> {
 
 /// Save the proxy's state to `dir`.
 pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir.join("states"))?;
+    crate::private::create_dir_all(dir)?;
+    crate::private::create_dir_all(&dir.join("states"))?;
     // a fresh directory for this save's fits: the ones snapshot.json names now stay intact until it is replaced
     let fits_name = new_fits_dir_name(dir);
     let fits = dir.join(&fits_name);
-    std::fs::create_dir_all(&fits)?;
+    crate::private::create_dir_all(&fits)?;
     // encodings are immutable files named by key and contents: written once, never rewritten in place
     let mut live: HashSet<String> = HashSet::new();
     for s in &proxy.understudents {

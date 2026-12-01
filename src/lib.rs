@@ -20,6 +20,7 @@ pub mod ops;
 pub mod snapshot;
 pub mod proxy;
 pub mod pyjson;
+pub mod private;
 pub mod question;
 pub mod readout;
 pub mod replay;

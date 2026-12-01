@@ -24,9 +24,12 @@ as the traffic itself. Understudy makes no attempt to redact states.
 | a **snapshot** (`--snapshot-dir DIR`) | per question, up to 2,000 recent examples **with their state text**, the lead's answers, the fitted models, and the audit window, so a restart does not forget what was learned | only when `--snapshot-dir` is given |
 | the **rules cache** (`rules_llm.jsonl`, `--rules-cache`) | every request and response of the `rules` design's chat model, which include labeled example states | only when `rules` is in use |
 
-Understudy does not set file modes itself: files follow the process umask (typically readable by other local users). Create the
-directories yourself, readable only by the service user, and run with `umask 077`. Delete a snapshot when you retire a
-question, and do not commit capture logs or snapshots: a snapshot is a copy of your traffic.
+Understudy creates these files readable by the service user only, whatever the umask: directories `0700` (the snapshot
+directory, each namespace's directory, and its `states` and `fits` directories) and files `0600` (the capture log,
+`snapshot.json`, the fit and encoding files, the rules cache, and the `--encode-cache` entries). An existing capture log or
+snapshot directory is tightened to the same modes when it is opened or saved. A directory above the snapshot directory
+that already exists keeps its mode. Delete a snapshot when you retire a question, and do not commit capture logs or
+snapshots: a snapshot is a copy of your traffic.
 
 ## What it sends to the lead
 
@@ -57,7 +60,7 @@ question, and do not commit capture logs or snapshots: a snapshot is a copy of y
 
 ## Recommended setup
 
-1. Run `serve` on loopback, as a user that owns nothing else, with `umask 077`.
+1. Run `serve` on loopback, as a user that owns nothing else.
 2. Start in `--mode shadow` with `--capture` into a private directory and read the capture log before letting a question answer locally (the default `serve` mode answers a question once it graduates).
 3. Leave `--capture-bodies` off unless you are debugging, and delete the log afterwards.
 4. Keep snapshot directories private and out of version control.

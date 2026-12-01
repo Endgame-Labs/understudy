@@ -19,6 +19,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - The snapshot format is `understudy-snapshot/2`: each save writes its fits to a new `fits.<gen>` directory named in
   `snapshot.json`. Version 1 snapshots still load and are rewritten in the new format at the next save. (#16)
 
+### Security
+
+- Capture logs, snapshots, the rules cache, and the encode cache are created private to the service user: directories
+  `0700` and files `0600`, whatever the umask. Before, they followed the umask and were usually world-readable, and
+  snapshots hold state text. An existing capture log or snapshot is tightened when it is next opened or saved. (#37)
+
 ### Fixed
 
 - `understudy serve` handles `SIGTERM` and `SIGINT`: it stops accepting, drains race lead calls and audits, finishes the

@@ -833,6 +833,7 @@ DIR/states/<enc>.<tag>.safetensors one per encoded state (`<tag>` names the part
                                and a rules input as metadata; a ladder also mean<i>.pool and stat<i>.pool (`probe`, `lite`)
 DIR/rules_llm.jsonl            the rules understudent's LLM request/response cache (keyed by sha256 of the request body)
 ```
+Snapshot directories are created `0700` and their files `0600`, whatever the umask.
 Encodings are stored so refits never re-encode; unreferenced ones are deleted on save. A snapshot refuses an encoder
 with a different fingerprint (checkpoint revision, precision).
 

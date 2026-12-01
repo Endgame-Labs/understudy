@@ -405,7 +405,7 @@ impl RulesClient {
         self.mem.lock().unwrap().insert(key.clone(), content.clone());
         let line = serde_json::to_string(&json!({"key": key, "request": body, "content": content}))?;
         for f in self.files.lock().unwrap().iter() {
-            let mut h = std::fs::OpenOptions::new().create(true).append(true).open(f).with_context(|| f.display().to_string())?;
+            let mut h = crate::private::append(f).with_context(|| f.display().to_string())?;
             writeln!(h, "{line}")?;
         }
         Ok((key, content))

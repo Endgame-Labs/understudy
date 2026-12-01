@@ -335,7 +335,7 @@ impl UnderstudentOpts {
             c.attach(f)?;
         }
         if let Some(d) = dir {
-            std::fs::create_dir_all(d)?;
+            understudy::private::create_dir_all(d)?;
             c.attach(&d.join("rules_llm.jsonl"))?;
         }
         Ok(())

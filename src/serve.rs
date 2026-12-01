@@ -1815,7 +1815,7 @@ pub struct Server {
 
 pub fn start(cfg: ServeConfig) -> Result<Server> {
     let log = match &cfg.capture {
-        Some(p) => Some(Mutex::new(BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(p).with_context(|| p.display().to_string())?))),
+        Some(p) => Some(Mutex::new(BufWriter::new(crate::private::append(p).with_context(|| p.display().to_string())?))),
         None => None,
     };
     let agent = ureq::AgentBuilder::new()

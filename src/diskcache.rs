@@ -25,7 +25,7 @@ pub struct DiskCache {
 impl DiskCache {
     /// Open (creating) a cache directory for an encoder with this fingerprint.
     pub fn open(dir: &Path, fingerprint: &Value) -> Result<Self> {
-        std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+        crate::private::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         Ok(DiskCache { dir: dir.to_path_buf(), prefix: format!("{MAGIC:?}|{fingerprint}") })
     }
 
@@ -53,9 +53,9 @@ impl DiskCache {
         if path.exists() {
             return Ok(());
         }
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        crate::private::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, encode(part, cost_us))?;
+        std::io::Write::write_all(&mut crate::private::create(&tmp)?, &encode(part, cost_us))?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
     }

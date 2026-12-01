@@ -35,7 +35,7 @@ public repository under the MIT license. Nothing is published by automation.
 - [ ] NOTICE (vendored code, the embedding model and its license)
 - [x] `ci.yml` (Rust and bench tests) and `release.yml` (cargo-dist: four targets, SHA-256 checksums, shell installer, Homebrew)
 - [ ] CI additions: macOS build, MSRV, getting-started, link check
-- [ ] Capture and snapshot files created with owner-only permissions (today they follow the umask)
+- [x] Capture and snapshot files created with owner-only permissions
 - [ ] The maintainer: may the Jev and Rune recorded answers in `data/` and `runs/` ship, or are they re-labeled with a
   public model first?
 
