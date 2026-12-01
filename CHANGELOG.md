@@ -6,6 +6,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
+Try it in ten minutes: a built-in demo that needs no lead account, a getting-started page, and a production pilot recipe.
+Also: tenants on a shared route can be kept apart, audits survive other questions' refits, and one bad question no longer
+fails a whole chat request.
+
 ### Added
 
 - `understudy demo`: try Understudy with no lead account. `demo run` starts a demo lead that answers from recorded answers
@@ -190,7 +196,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.2.0
 [0.1.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.2
 [0.1.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.1
 [0.1.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0

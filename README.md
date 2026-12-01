@@ -85,7 +85,7 @@ ten minutes with `understudy demo run`, which needs no lead account.
 
    - Homebrew: `brew install endgame-labs/oss/understudy`
    - Shell installer: `curl -fsSL https://github.com/endgame-labs/understudy/releases/latest/download/understudy-installer.sh | sh`
-   - Debian and Ubuntu: `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.1.2/understudy_0.1.2_amd64.deb && sudo apt install ./understudy_0.1.2_amd64.deb`
+   - Debian and Ubuntu: `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.2.0/understudy_0.2.0_amd64.deb && sudo apt install ./understudy_0.2.0_amd64.deb`
    - Docker: `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:latest --require-key-env UNDERSTUDY_KEY --lead-url <URL>` (callers send `X-Understudy-Key`)
    - From source: `cargo install --git https://github.com/endgame-labs/understudy`
 
