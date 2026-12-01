@@ -21,6 +21,16 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Security
 
+- A caller whose credentials the lead had never accepted could get local answers once a question graduated, because a
+  local answer never reaches the lead. On a route where the caller's `Authorization` goes to the lead, `serve` and `race`
+  now answer a caller locally only when the lead accepted the same credentials on that route within `--caller-check-secs`
+  (default 600); others are forwarded. A route with its own key is unchanged. `--no-caller-check` restores the old
+  behavior. (#33)
+- `--require-key-env VAR` adds a listener key: every request but `GET /healthz` must carry it as `X-Understudy-Key` or
+  `Authorization: Bearer`, or gets a 401. The key is never forwarded. (#33)
+- The container image listens on `0.0.0.0:8787` only when `--require-key-env` is given, and on loopback otherwise (pass
+  `--bind 0.0.0.0:8787` to override). Before, it listened on every interface with no authentication. `serve` warns when it
+  listens on a non-loopback address without a key. (#33)
 - Capture logs, snapshots, the rules cache, and the encode cache are created private to the service user: directories
   `0700` and files `0600`, whatever the umask. Before, they followed the umask and were usually world-readable, and
   snapshots hold state text. An existing capture log or snapshot is tightened when it is next opened or saved. (#37)

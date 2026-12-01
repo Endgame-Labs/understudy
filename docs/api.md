@@ -438,6 +438,9 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--max-learners` | 256 | learners per namespace; beyond it a new spec is forwarded and never learned |
 | `--read-deadline-secs` | 60 | total time to receive one request |
 | `--write-timeout-secs` | 30 | total time for the client to take a response |
+| `--require-key-env VAR` | off | require the listener key in `$VAR` on every request but `GET /healthz`, as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`; others get a 401 ([security](security.md#listener)) |
+| `--caller-check-secs` | 600 | on a route without its own key, answer a caller locally only if the lead accepted its `Authorization` within this many seconds ([security](security.md#local-answers-and-caller-credentials)) |
+| `--no-caller-check` | off | answer every caller locally on every route |
 
 A request header `x-understudy-group: G` makes the request's examples group `G` for cross-validation, so one game or
 conversation is never split across folds.
@@ -462,6 +465,7 @@ curl -s http://127.0.0.1:8787/status
   "learn_queued": 1228, "learn_dropped": 0, "learned": 1228, "learn_errors": 0,
   "audits": 58, "audits_skipped": 0, "local_busy": 2,
   "namespaces_refused": 0, "learners_refused": 0, "post_dropped": 0, "response_too_large": 0,
+  "unauthorized": 0, "local_unverified": 3,
   "namespaces": [
     {
       "namespace": "jev__jev-latest-3fa1c2",

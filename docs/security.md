@@ -7,6 +7,7 @@ traffic at it. For the modes referred to here see [how it works](how-it-works.md
 - [What it writes to disk](#what-it-writes-to-disk)
 - [What it sends to the lead](#what-it-sends-to-the-lead)
 - [The listener](#listener)
+- [Local answers and caller credentials](#local-answers-and-caller-credentials)
 - [Keys](#keys)
 - [Recommended setup](#recommended-setup)
 
@@ -44,10 +45,36 @@ snapshots: a snapshot is a copy of your traffic.
 
 ## Listener
 
-- `serve` binds `127.0.0.1:8787` by default (`--bind`) and has **no authentication**. Anyone who can reach the port can send
-  requests through it with the lead's credentials, and can read `/status`.
-- Do not bind a public or shared interface. If another machine must reach it, put it behind a network boundary or an
-  authenticating reverse proxy that you control.
+- `serve` binds `127.0.0.1:8787` by default (`--bind`). Without a listener key it has **no authentication**: anyone who can
+  reach the port can send requests through it, with the route's lead key when the route has one, and can read `/status`.
+  `serve` prints a warning when it listens on a non-loopback address without a key.
+- `--require-key-env VAR` requires a listener key on every request except `GET /healthz`: the value of the environment
+  variable `VAR`, sent as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`. A request without it gets a 401 and reaches
+  neither the lead nor a learner. The key is compared in constant time, and is never forwarded to the lead: a caller that
+  sends it in `Authorization` gives up that header for the lead, so the route then needs its own key. An unset or empty
+  variable stops `serve` at startup.
+- The container image listens on `0.0.0.0:8787` only when `--require-key-env` is given. Otherwise it binds
+  `127.0.0.1:8787`, which a published port cannot reach, and says so; `--bind 0.0.0.0:8787` overrides that explicitly.
+- Do not bind a public or shared interface without a listener key. If another machine must reach it, also keep it behind a
+  network boundary or an authenticating reverse proxy that you control.
+
+## Local answers and caller credentials
+
+A local answer never reaches the lead, so the lead never checks the caller's credentials for it. On a route where the caller's
+`Authorization` is what the lead checks (a route without its own key), `serve` and `race` answer a caller locally only when the
+lead accepted the same `Authorization` value (or the same absence of one) on that route within the last
+`--caller-check-secs` (default 600). Any other caller is forwarded, and gets the lead's own answer or refusal; the request is
+counted in `local_unverified` in `/status` and marked `caller_unverified` in the capture log. A 401 or 403 from the lead
+revokes the caller at once. Only a hash of the route name and the header value is kept, in memory, for at most 100,000
+callers.
+
+- A route with its own key (`--route-key-env`, `key_env`, `--lead-key-env`, or a Clef token) answers every caller locally: the
+  lead never checks callers there, and anyone who can reach the listener can already use the route's key. Use a listener key
+  to decide who that is.
+- After a restart no caller has been accepted yet, so during a lead outage a route without its own key forwards (and fails)
+  until the lead accepts the caller again; a route with its own key answers its graduated questions from the snapshot.
+- `--no-caller-check` turns the check off and answers every caller locally on every route. Use it only when every caller
+  that can reach the listener is trusted.
 - Requests are limited in size, header count, connections, and time (see [limits](api.md#limits)), but those limits are
   protections against accidents, not a defence against a hostile network.
 
@@ -60,7 +87,8 @@ snapshots: a snapshot is a copy of your traffic.
 
 ## Recommended setup
 
-1. Run `serve` on loopback, as a user that owns nothing else.
+1. Run `serve` on loopback, as a user that owns nothing else. If anything else must reach it, set `--require-key-env`.
+   Give each route its own lead key so callers hold no lead credentials.
 2. Start in `--mode shadow` with `--capture` into a private directory and read the capture log before letting a question answer locally (the default `serve` mode answers a question once it graduates).
 3. Leave `--capture-bodies` off unless you are debugging, and delete the log afterwards.
 4. Keep snapshot directories private and out of version control.

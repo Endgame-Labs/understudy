@@ -709,6 +709,15 @@ body that is not a JSON object with a string `model` gets a 400 (`unknown_model`
 `Content-Encoding: zstd` (the TypeSafe SDK compresses bodies of 1 KiB or more) is decoded to be read; the upstream still gets
 the original bytes and header. Another coding is a 400.
 
+**Listener key and caller checks.** `--require-key-env VAR` makes every request but `GET /healthz` carry `$VAR` as
+`X-Understudy-Key` or `Authorization: Bearer` (constant-time compare); otherwise a 401 `unauthorized` with
+`WWW-Authenticate: Bearer`, counted in `unauthorized`. `X-Understudy-Key` never goes upstream, nor does an `Authorization`
+that carried the listener key. On a route without its own key, `serve` and `race` answer locally only a caller whose
+`Authorization` value (or its absence), hashed with the route name, got a 2xx from the lead on that route within
+`--caller-check-secs` (default 600); a 401 or 403 revokes it, at most 100,000 are kept, and a refused local answer is
+forwarded and counted in `local_unverified` (`caller_unverified: true` in the capture line). `--no-caller-check` turns
+this off. A route with its own key answers every caller locally.
+
 **Forwarding is transparent.** The original request bytes go upstream once (no internal retries, no redirects: callers
 retry and have their own deadlines). The upstream's status, body bytes, `Content-Type`, `Retry-After`, and other
 headers (e.g. `fireworks-server-processing-time`) come back unchanged, whatever the status: 400 `max_tokens_exceeded`,

@@ -9,7 +9,7 @@ Understudy ships as a single `understudy` binary. Releases are built for four ta
 | Homebrew | `brew install endgame-labs/oss/understudy` |
 | Shell installer | `curl -fsSL https://github.com/endgame-labs/understudy/releases/download/v0.1.0-preview.2/understudy-installer.sh \| sh` |
 | Debian package | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.1.0-preview.2/understudy_0.1.0.preview.2_amd64.deb && sudo apt install ./understudy_0.1.0.preview.2_amd64.deb` |
-| Container image | `docker run -p 8787:8787 -v understudy-data:/data ghcr.io/endgame-labs/understudy:preview --lead-url <URL>` |
+| Container image | `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:preview --require-key-env UNDERSTUDY_KEY --lead-url <URL>` |
 | Source | `cargo install --git https://github.com/endgame-labs/understudy` |
 
 ## Homebrew
@@ -50,11 +50,15 @@ hosted apt repository yet.
 ## Container image
 
 ```bash
-docker run -p 8787:8787 -v understudy-data:/data \
-  ghcr.io/endgame-labs/understudy:preview --lead-url <URL>
+export UNDERSTUDY_KEY=$(openssl rand -hex 32)   # the listener key callers send as X-Understudy-Key
+docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data \
+  ghcr.io/endgame-labs/understudy:preview --require-key-env UNDERSTUDY_KEY --lead-url <URL>
 ```
 
-The entrypoint runs `understudy serve --bind 0.0.0.0:8787` by default, so arguments that start with a flag such as `--lead-url` go to `serve`. A first argument of `-V`, `--version`, `-h`, `--help`, or a subcommand (`replay`, `judge`, `train`, `serve`, `model`, `status`, or `help`) runs the binary with the arguments unchanged. To check the version:
+The entrypoint runs `understudy serve`, so arguments that start with a flag such as `--lead-url` go to `serve`. With
+`--require-key-env` it listens on `0.0.0.0:8787`. Without it, it listens on `127.0.0.1:8787` inside the container, which a
+published port cannot reach, and prints how to change that; `--bind 0.0.0.0:8787` listens on every interface with no
+listener key. A first argument of `-V`, `--version`, `-h`, `--help`, or a subcommand (`replay`, `judge`, `train`, `serve`, `model`, `status`, or `help`) runs the binary with the arguments unchanged. To check the version:
 
 ```bash
 docker run --rm ghcr.io/endgame-labs/understudy:preview --version
@@ -68,9 +72,8 @@ docker run --rm ghcr.io/endgame-labs/understudy:preview --version
 | Tags | `preview` follows the latest pre-release; versioned tags match release tags |
 | Stop | `docker stop` sends `SIGTERM`, and Understudy saves its snapshots before it exits. Shutdown can wait up to 30 s for outstanding lead calls, so give it more than Docker's default 10 s: `docker stop -t 45`, or `--stop-timeout 45` on `docker run` |
 
-The listener has no authentication. Publishing the port exposes every request, and the lead credentials Understudy forwards, to
-anything that can reach it. Bind it to a private interface (for example `-p 127.0.0.1:8787:8787`) or put it behind an
-authenticating proxy. See [Security](security.md#listener).
+Publish the port to a private interface (for example `-p 127.0.0.1:8787:8787`) or keep it behind an authenticating proxy, and
+require a listener key. See [Security](security.md#listener).
 
 ## From source
 

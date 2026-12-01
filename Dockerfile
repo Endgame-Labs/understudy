@@ -1,5 +1,5 @@
-# Runtime image for `understudy serve`. The listener has no authentication: publish the port only to trusted
-# networks, or put an authenticating proxy in front of it.
+# Runtime image for `understudy serve`. It listens on 0.0.0.0:8787 only with a listener key (--require-key-env);
+# otherwise on loopback inside the container (see docker/entrypoint.sh). Publish the port only to trusted networks.
 #
 # The binary is not compiled here. The release workflow extracts the release archives into
 # dist/amd64/understudy and dist/arm64/understudy before building.

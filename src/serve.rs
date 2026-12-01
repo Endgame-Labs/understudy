@@ -162,6 +162,19 @@ pub struct ServeArgs {
     /// Total time a client has to take one response, in seconds.
     #[arg(long, default_value_t = 30)]
     pub write_timeout_secs: u64,
+    /// Require a listener key on every request but `GET /healthz`: the value of this environment variable, sent as
+    /// `X-Understudy-Key: KEY` or `Authorization: Bearer KEY` (a caller's `Authorization` used this way is not forwarded).
+    /// Others get a 401. An unset or empty variable is an error.
+    #[arg(long, value_name = "ENV_VAR")]
+    pub require_key_env: Option<String>,
+    /// On a route without its own key (the caller's `Authorization` goes to the lead), answer a caller locally only when
+    /// the lead accepted the same `Authorization` (or the same lack of one) within this many seconds; others are forwarded.
+    #[arg(long, default_value_t = 600)]
+    pub caller_check_secs: u64,
+    /// Answer every caller locally on routes without their own key, whether or not the lead has accepted its
+    /// credentials (only for a listener that only trusted callers reach).
+    #[arg(long)]
+    pub no_caller_check: bool,
 }
 
 /// A way to build a namespace's `Proxy` (a fresh one, or the snapshot in the given directory) around the stash lead.
@@ -227,6 +240,11 @@ pub struct ServeConfig {
     pub write_timeout: Duration,
     /// Post-response work queued for the helper threads before it is dropped (and counted).
     pub post_queue: usize,
+    /// The listener key every request but `GET /healthz` must carry (`--require-key-env`), if any.
+    pub listener_key: Option<String>,
+    /// How long a caller's credentials stay accepted after the lead accepted them, on routes without their own key: only
+    /// such a caller is answered locally there. None answers every caller locally (`--no-caller-check`).
+    pub caller_ttl: Option<Duration>,
     pub factory: ProxyFactory,
     /// Called under a namespace's lock before each job and when idle: lets an `auto` proxy grow once the encoder is
     /// ready. True when it changed the proxy.
@@ -262,6 +280,8 @@ impl ServeConfig {
             read_deadline: Duration::from_secs(60),
             write_timeout: Duration::from_secs(30),
             post_queue: 8192,
+            listener_key: None,
+            caller_ttl: Some(Duration::from_secs(600)),
             factory,
             upgrade: None,
         }
@@ -363,6 +383,14 @@ impl ServeArgs {
         c.max_learners = self.max_learners;
         c.read_deadline = Duration::from_secs(self.read_deadline_secs.max(1));
         c.write_timeout = Duration::from_secs(self.write_timeout_secs.max(1));
+        if let Some(var) = &self.require_key_env {
+            let key = std::env::var(var).map(|v| v.trim().to_string()).unwrap_or_default();
+            if key.is_empty() {
+                bail!("--require-key-env {var}: the environment variable is unset or empty");
+            }
+            c.listener_key = Some(key);
+        }
+        c.caller_ttl = (!self.no_caller_check).then(|| Duration::from_secs(self.caller_check_secs));
         Ok(c)
     }
 }
@@ -401,6 +429,11 @@ struct Stats {
     post_dropped: AtomicU64,
     /// Upstream responses over `--max-response-mib` (answered 502, never truncated).
     response_too_large: AtomicU64,
+    /// Requests without the listener key (`--require-key-env`), answered 401.
+    unauthorized: AtomicU64,
+    /// Requests that could have been answered locally but were forwarded, because the lead had not accepted the caller's
+    /// credentials recently.
+    local_unverified: AtomicU64,
 }
 
 /// What the stash lead answers: the upstream's answers for the request being learned, by learner name.
@@ -561,6 +594,22 @@ struct Shared {
     post: Mutex<Option<SyncSender<After>>>,
     /// Post-response work not yet finished.
     active: Arc<AtomicUsize>,
+    /// Callers whose credentials the lead accepted, and when: a hash of route name and `Authorization` value.
+    callers: Mutex<HashMap<[u8; 32], Instant>>,
+}
+
+/// Most remembered callers; past it, expired entries are dropped, then the oldest.
+const MAX_CALLERS: usize = 100_000;
+
+/// A caller as the lead sees it on a route: the route and the `Authorization` it sent (or none), hashed.
+fn caller_id(route: &Route, headers: &[(String, String)]) -> [u8; 32] {
+    let auth = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
+    Sha256::digest(format!("{}\0{auth}", route.name).as_bytes()).into()
+}
+
+/// Equal strings, compared in time that depends only on their lengths.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 impl Shared {
@@ -590,6 +639,52 @@ impl Shared {
             self.active.fetch_sub(1, Relaxed);
             self.stats.post_dropped.fetch_add(1, Relaxed);
         }
+    }
+
+    /// Whether a local answer may go to this caller on this route: always when the route sends its own key (the lead never
+    /// checks callers there), else only when the lead accepted the caller's credentials within `caller_ttl`.
+    fn may_answer_locally(&self, route: &Route, caller: &[u8; 32]) -> bool {
+        let Some(ttl) = self.cfg.caller_ttl else { return true };
+        if route.bearer.is_some() {
+            return true;
+        }
+        self.callers.lock().unwrap_or_else(|e| e.into_inner()).get(caller).is_some_and(|t| t.elapsed() < ttl)
+    }
+
+    /// Record what the lead said about a caller's credentials: a 2xx answer accepts them, a 401 or 403 revokes them.
+    fn caller_seen(&self, route: &Route, caller: [u8; 32], status: u16) {
+        if self.cfg.caller_ttl.is_none() || route.bearer.is_some() {
+            return;
+        }
+        let mut m = self.callers.lock().unwrap_or_else(|e| e.into_inner());
+        if (200..300).contains(&status) {
+            if m.len() >= MAX_CALLERS && !m.contains_key(&caller) {
+                let ttl = self.cfg.caller_ttl.unwrap_or_default();
+                m.retain(|_, t| t.elapsed() < ttl);
+                if m.len() >= MAX_CALLERS {
+                    if let Some(oldest) = m.iter().min_by_key(|(_, t)| **t).map(|(k, _)| *k) {
+                        m.remove(&oldest);
+                    }
+                }
+            }
+            m.insert(caller, Instant::now());
+        } else if status == 401 || status == 403 {
+            m.remove(&caller);
+        }
+    }
+
+    /// Check the listener key (`--require-key-env`), when one is set. Ok carries whether it came in `Authorization`.
+    fn listener_auth(&self, headers: &[(String, String)]) -> Result<bool, ()> {
+        let Some(key) = &self.cfg.listener_key else { return Ok(false) };
+        let get = |n: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.trim());
+        if get("x-understudy-key").is_some_and(|v| same_secret(v, key)) {
+            return Ok(false);
+        }
+        let bearer = get("authorization").and_then(|v| v.split_once(' ')).filter(|(s, _)| s.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim());
+        if bearer.is_some_and(|t| same_secret(t, key)) {
+            return Ok(true);
+        }
+        Err(())
     }
 
     fn rand01(&self) -> f64 {
@@ -1035,8 +1130,17 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let t0 = Instant::now();
     let path = rq.target.split('?').next().unwrap_or("").to_string();
     let post = rq.method == "POST";
+    if (post, path.as_str()) == (false, "/healthz") {
+        return (reply(200, &[("content-type".into(), "text/plain".into())], b"ok\n".to_vec(), "local"), None);
+    }
+    // the listener key, when one is required, before anything else is read or answered
+    let Ok(key_in_auth) = sh.listener_auth(&rq.headers) else {
+        sh.stats.unauthorized.fetch_add(1, Relaxed);
+        let mut r = json_reply(401, error_body("unauthorized", "this understudy requires a listener key: X-Understudy-Key or Authorization: Bearer"), "error");
+        r.headers.push(("www-authenticate".into(), "Bearer".into()));
+        return (r, None);
+    };
     match (post, path.as_str()) {
-        (false, "/healthz") => return (reply(200, &[("content-type".into(), "text/plain".into())], b"ok\n".to_vec(), "local"), None),
         (false, "/status" | "/understudy/status") => return (json_reply(200, serde_json::to_vec_pretty(&status_json(sh)).unwrap(), "local"), None),
         (true, "/v1/systemone" | "/systemone") => {}
         (_, "/healthz" | "/status" | "/understudy/status" | "/v1/systemone" | "/systemone") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), GET /healthz and GET /status"), "error"), None),
@@ -1047,6 +1151,8 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     }
     sh.stats.requests.fetch_add(1, Relaxed);
     let mut client_headers = rq.headers.clone();
+    // the listener key is Understudy's, never the lead's
+    client_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("x-understudy-key") && !(key_in_auth && k.eq_ignore_ascii_case("authorization")));
     let group = rq.header("x-understudy-group").map(|g| format!("{g}#{}", sh.seq.fetch_add(1, Relaxed)));
     let mut raw = rq.body;
     // A compressed body (the TypeSafe SDK zstd-compresses requests of 1 KiB or more) is read for routing and learning;
@@ -1075,6 +1181,8 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     }
     let fwd = upstream_headers(&route, &client_headers);
     let mode = sh.cfg.mode;
+    let caller = caller_id(&route, &client_headers);
+    let local_ok = sh.may_answer_locally(&route, &caller);
     let parsed = Arc::new(parsed);
     let mut entry = Map::new();
     entry.insert("ts".into(), json!(iso_now()));
@@ -1101,7 +1209,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             sh.stats.race_capped.fetch_add(1, Relaxed);
             entry.insert("race_capped".into(), json!(true));
         } else {
-            raced = Some(Race::start(sh, &route, &model, &fwd, &raw, &parsed));
+            raced = Some(Race::start(sh, &route, &model, &fwd, &raw, &parsed, local_ok));
         }
     }
     let mut local_ms: Option<f64> = None;
@@ -1171,7 +1279,16 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let mut infos: Option<Vec<QInfo>> = race_infos;
     if mode == ServeMode::Serve || (mode == ServeMode::Race && entry.contains_key("race_capped")) {
         let qi = question_infos(&parsed);
-        if let Some((body, preds, served)) = try_local(sh, &route, &model, &parsed, &qi) {
+        let local = if local_ok {
+            try_local(sh, &route, &model, &parsed, &qi)
+        } else {
+            if try_local(sh, &route, &model, &parsed, &qi).is_some() {
+                sh.stats.local_unverified.fetch_add(1, Relaxed);
+                entry.insert("caller_unverified".into(), json!(true));
+            }
+            None
+        };
+        if let Some((body, preds, served)) = local {
             sh.stats.local.fetch_add(1, Relaxed);
             entry.insert("routed".into(), json!("local"));
             entry.insert("status".into(), json!(200));
@@ -1242,6 +1359,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     };
     sh.stats.lead.fetch_add(1, Relaxed);
     entry.insert("status".into(), json!(up.status));
+    sh.caller_seen(&route, caller, up.status);
     let Upstream { status, headers, body } = up;
     let resp = reply(status, &headers, body.clone(), "lead");
     let (sh2, route2) = (sh.clone(), route);
@@ -1364,7 +1482,7 @@ struct Race {
 
 impl Race {
     /// Start the lead call (counted in `race_inflight` by the caller, released when it ends) and the local computation.
-    fn start(sh: &Arc<Shared>, route: &Route, model: &str, fwd: &[(String, String)], raw: &[u8], parsed: &Arc<Value>) -> Race {
+    fn start(sh: &Arc<Shared>, route: &Route, model: &str, fwd: &[(String, String)], raw: &[u8], parsed: &Arc<Value>, local_ok: bool) -> Race {
         let (tx, rx) = std::sync::mpsc::channel();
         let started = Instant::now();
         let infos = question_infos(parsed);
@@ -1382,7 +1500,7 @@ impl Race {
             let (sh, route, model, parsed, infos) = (sh.clone(), route.clone(), model.to_string(), parsed.clone(), infos.clone());
             std::thread::spawn(move || {
                 let t = Instant::now();
-                let ans = try_local(&sh, &route, &model, &parsed, &infos);
+                let ans = if local_ok { try_local(&sh, &route, &model, &parsed, &infos) } else { None };
                 let _ = tx.send(Ev::Local(ans, ms(t.elapsed())));
             });
         }
@@ -1541,7 +1659,8 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         "learn_errors": s.learn_errors.load(Relaxed), "audits": s.audits.load(Relaxed), "audits_skipped": s.audits_skipped.load(Relaxed),
         "race_local": s.race_local.load(Relaxed), "race_lead": s.race_lead.load(Relaxed), "race_capped": s.race_capped.load(Relaxed), "race_inflight": sh.race_inflight.load(Relaxed),
         "local_busy": s.local_busy.load(Relaxed), "namespaces_refused": s.ns_refused.load(Relaxed), "learners_refused": s.learners_refused.load(Relaxed),
-        "post_dropped": s.post_dropped.load(Relaxed), "response_too_large": s.response_too_large.load(Relaxed), "namespaces": nss,
+        "post_dropped": s.post_dropped.load(Relaxed), "response_too_large": s.response_too_large.load(Relaxed),
+        "unauthorized": s.unauthorized.load(Relaxed), "local_unverified": s.local_unverified.load(Relaxed), "namespaces": nss,
     })
 }
 
@@ -1841,6 +1960,7 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
         rand: RandomState::new(),
         post: Mutex::new(Some(post_tx)),
         active: Arc::new(AtomicUsize::new(0)),
+        callers: Mutex::new(HashMap::new()),
     });
     let post_rx = Arc::new(Mutex::new(post_rx));
     let helpers = (0..2)
@@ -1947,12 +2067,15 @@ pub fn run(cfg: ServeConfig) -> Result<()> {
     use signal_hook::consts::{SIGINT, SIGTERM};
     // registered before the listener exists, so a signal that arrives during startup is not lost
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT]).context("installing the SIGTERM and SIGINT handlers")?;
-    let mode = cfg.mode;
+    let (mode, keyed) = (cfg.mode, cfg.listener_key.is_some());
     let routes: Vec<String> = cfg.routes.iter().map(|r| format!("{} -> {}{}{}", r.pattern, r.url, if r.chat.is_some() { " (chat)" } else if r.clef.is_some() { " (clef)" } else { "" }, if r.bearer.is_some() { " (bearer)" } else { "" })).collect();
     let srv = start(cfg)?;
     eprintln!("understudy serve: {} mode on http://{} (POST /v1/systemone, GET /status)", mode.name(), srv.addr);
     for r in routes {
         eprintln!("understudy serve:   {r}");
+    }
+    if !srv.addr.ip().is_loopback() && !keyed {
+        eprintln!("understudy serve: warning: listening on {} with no listener key: anything that can reach it can send requests through it; set --require-key-env", srv.addr);
     }
     let Some(sig) = signals.forever().next() else { bail!("the signal handler stopped") };
     eprintln!("understudy serve: {}: shutting down (saving snapshots); send it again to exit at once", if sig == SIGINT { "SIGINT" } else { "SIGTERM" });

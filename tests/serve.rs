@@ -205,6 +205,14 @@ fn config(mode: ServeMode, rune: &str, jev: &str) -> ServeConfig {
     c
 }
 
+/// Give every route its own lead key (so callers' credentials are never what the lead checks).
+fn keyed(mut c: ServeConfig) -> ServeConfig {
+    for r in &mut c.routes {
+        r.bearer = Some("route-key".into());
+    }
+    c
+}
+
 fn serve(mode: ServeMode, rune: &Fake, jev: &Fake) -> Server {
     start(config(mode, &rune.url(), &jev.url())).unwrap()
 }
@@ -1739,13 +1747,13 @@ fn snapshots_are_on_by_default_and_no_snapshots_turns_them_off() {
 fn a_restart_in_serve_mode_keeps_what_shadow_mode_learned() {
     let up = Fake::start(oracle(true, Duration::ZERO));
     let dir = tmp("shadow-then-serve");
-    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    let mut c = keyed(config(ServeMode::Shadow, &up.url(), &up.url()));
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
     teach(&srv, RUNE, 200, 4, &spec);
     assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
     srv.stop();
-    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    let mut c = keyed(config(ServeMode::Serve, &up.url(), &up.url()));
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
     // the namespace is restored from the snapshot at startup
@@ -2024,7 +2032,8 @@ fn a_restart_during_a_lead_outage_answers_graduated_questions_from_the_snapshot(
         if h.load(Ordering::SeqCst) { inner(s) } else { reply(503, &[("content-type", "application/json"), ("retry-after", "5")], br#"{"error":"down"}"#.to_vec()) }
     }));
     let dir = tmp("outage");
-    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    // routes with their own lead key: callers hold no lead credentials, so none need checking
+    let mut c = keyed(config(ServeMode::Shadow, &up.url(), &up.url()));
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
     teach(&srv, RUNE, 200, 4, &spec);
@@ -2032,7 +2041,7 @@ fn a_restart_during_a_lead_outage_answers_graduated_questions_from_the_snapshot(
     srv.stop();
     // the lead goes down, and the proxy restarts in serve mode before it has seen a single lead answer
     healthy.store(false, Ordering::SeqCst);
-    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    let mut c = keyed(config(ServeMode::Serve, &up.url(), &up.url()));
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
     assert!(srv.wait_idle(Duration::from_secs(10)), "the snapshot loads at startup");
@@ -2050,7 +2059,7 @@ fn a_restart_during_a_lead_outage_answers_graduated_questions_from_the_snapshot(
     drop(srv);
     // a snapshot whose route now points elsewhere is not restored: it waits for that route's first answer, as before
     let other_up = Fake::start(oracle(true, Duration::ZERO));
-    let mut c = config(ServeMode::Serve, &other_up.url(), &up.url());
+    let mut c = keyed(config(ServeMode::Serve, &other_up.url(), &up.url()));
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
     assert!(srv.wait_idle(Duration::from_secs(10)));
@@ -2095,4 +2104,100 @@ fn the_capture_log_and_snapshots_are_private_to_the_user() {
     }
     assert!(files >= 3, "snapshot.json, a fit, and encodings were written");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- listener key and caller checks (#33) -----------------------------------------------------------------------
+
+/// A lead that accepts only `Authorization: Bearer good` and answers like the oracle.
+fn checking_lead() -> Handler {
+    let inner = oracle(true, Duration::ZERO);
+    Arc::new(move |s: &Seen| {
+        if s.headers.iter().any(|(k, v)| k == "authorization" && v == "Bearer good") {
+            inner(s)
+        } else {
+            reply(401, &[("content-type", "application/json")], br#"{"error":"bad key"}"#.to_vec())
+        }
+    })
+}
+
+#[test]
+fn a_graduated_question_is_answered_locally_only_to_callers_the_lead_accepted() {
+    for mode in [ServeMode::Serve, ServeMode::Race] {
+        let up = Fake::start(checking_lead());
+        let srv = serve(mode, &up, &up);
+        let ag = agent();
+        let mut r = Xoshiro::new(4);
+        for i in 0..200 {
+            let e = r.uniform() < 0.35;
+            let st = state_text(&mut r, e);
+            assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), &[("authorization", "Bearer good")]).status, 200);
+            if i % 20 == 19 {
+                assert!(srv.wait_idle(Duration::from_secs(30)));
+            }
+        }
+        assert!(srv.wait_idle(Duration::from_secs(30)));
+        assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
+        let st = "alpha error error beta error";
+        if mode == ServeMode::Serve {
+            let good = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, st, spec()), &[("authorization", "Bearer good")]);
+            assert_eq!(good.h("x-understudy"), Some("local"), "the accepted caller is answered locally");
+        }
+        // a caller with a bad key, or none, gets the lead's refusal, never a local answer
+        for extra in [&[("authorization", "Bearer stolen")][..], &[][..]] {
+            let bad = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, st, spec()), extra);
+            assert_eq!((bad.status, bad.h("x-understudy")), (401, Some("lead")), "{mode:?} {extra:?}");
+        }
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        if mode == ServeMode::Serve {
+            assert_eq!(srv.status()["local_unverified"], 2);
+        }
+    }
+}
+
+#[test]
+fn a_route_with_its_own_key_answers_every_caller_locally_and_no_caller_check_turns_the_check_off() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let srv = start(keyed(config(ServeMode::Serve, &up.url(), &up.url()))).unwrap();
+    teach(&srv, RUNE, 200, 4, &spec);
+    let out = post_with(&agent(), srv.addr, "/v1/systemone", &request(RUNE, "alpha error error beta error", spec()), &[("authorization", "Bearer anything")]);
+    assert_eq!(out.h("x-understudy"), Some("local"));
+    let c = Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--no-caller-check"]).a.config_with(&Config::default(), 0.1, factory()).unwrap();
+    assert!(c.caller_ttl.is_none());
+    let c = Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--caller-check-secs", "30"]).a.config_with(&Config::default(), 0.1, factory()).unwrap();
+    assert_eq!(c.caller_ttl, Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn a_listener_key_is_required_on_every_request_but_healthz_and_never_forwarded() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.listener_key = Some("listener-secret".into());
+    let srv = start(c).unwrap();
+    let ag = agent();
+    let body = request(RUNE, "an error", spec());
+    for extra in [&[][..], &[("x-understudy-key", "wrong")][..], &[("authorization", "Bearer wrong")][..]] {
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &body, extra);
+        assert_eq!((out.status, out.h("www-authenticate")), (401, Some("Bearer")), "{extra:?}");
+    }
+    assert_eq!(up.calls(), 0, "nothing reached the lead");
+    assert_eq!(ag.get(&format!("http://{}/status", srv.addr)).call().err().map(|e| match e { ureq::Error::Status(s, _) => s, _ => 0 }), Some(401));
+    assert_eq!(ag.get(&format!("http://{}/healthz", srv.addr)).call().unwrap().status(), 200);
+    // the key in its own header: the caller's Authorization still goes to the lead, the key does not
+    let out = post_with(&ag, srv.addr, "/v1/systemone", &body, &[("x-understudy-key", "listener-secret"), ("authorization", "Bearer lead-key")]);
+    assert_eq!(out.status, 200);
+    let seen = up.seen.lock().unwrap().last().unwrap().headers.clone();
+    assert!(seen.contains(&("authorization".into(), "Bearer lead-key".into())));
+    assert!(!seen.iter().any(|(k, _)| k == "x-understudy-key"));
+    // the key as a bearer token: it is the listener's, so it is not forwarded
+    let out = post_with(&ag, srv.addr, "/v1/systemone", &body, &[("authorization", "Bearer listener-secret")]);
+    assert_eq!(out.status, 200);
+    let seen = up.seen.lock().unwrap().last().unwrap().headers.clone();
+    assert!(!seen.iter().any(|(k, v)| k == "authorization" && v.contains("listener-secret")), "{seen:?}");
+    assert_eq!(srv.status()["unauthorized"], 4);
+    // the flag reads the key from the environment, and refuses an unset variable
+    // SAFETY: tests in this binary do not read this variable anywhere else
+    unsafe { std::env::set_var("UNDERSTUDY_TEST_LISTENER_KEY", "k1") };
+    let c = Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-key-env", "UNDERSTUDY_TEST_LISTENER_KEY"]).a.config_with(&Config::default(), 0.1, factory()).unwrap();
+    assert_eq!(c.listener_key.as_deref(), Some("k1"));
+    assert!(Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-key-env", "UNDERSTUDY_TEST_UNSET_KEY"]).a.config_with(&Config::default(), 0.1, factory()).is_err());
 }
