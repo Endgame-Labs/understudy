@@ -85,6 +85,9 @@ enum Cmd {
         #[command(flatten)]
         opts: UnderstudentOpts,
     },
+    /// Try Understudy with no lead account: a demo lead that replays recorded answers bundled with the binary.
+    #[command(subcommand)]
+    Demo(DemoCmd),
     /// Download or inspect the EmbeddingGemma 2 checkpoint.
     #[command(subcommand)]
     Model(ModelCmd),
@@ -92,6 +95,41 @@ enum Cmd {
     Status {
         #[arg(long)]
         snapshot: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum DemoCmd {
+    /// Run everything in one process: the demo lead, `serve` (in memory, `keywords`) in front of it, and the 600
+    /// bundled requests in order. Prints progress, the request where the question graduated, and a summary.
+    Run {
+        /// Where the demo's proxy listens.
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// Send only the first N requests.
+        #[arg(long)]
+        requests: Option<usize>,
+        /// Keep the proxy running after the traffic, to try it by hand (Ctrl-C stops it).
+        #[arg(long)]
+        keep_running: bool,
+    },
+    /// Run the demo lead alone: `POST /v1/systemone` answers the bundled states with their recorded answers. Point
+    /// `understudy serve --lead-url http://BIND/v1/systemone` at it.
+    Lead {
+        #[arg(long, default_value = "127.0.0.1:8790")]
+        bind: String,
+    },
+    /// Send the bundled requests, in order, to a running `understudy serve` and print what answered them.
+    Send {
+        /// The proxy's base URL.
+        #[arg(long, default_value = "http://127.0.0.1:8787")]
+        to: String,
+        /// Send only the first N requests.
+        #[arg(long)]
+        requests: Option<usize>,
+        /// Send `X-Understudy-Key: KEY` with the value of this environment variable (for a proxy with `--require-key-env`).
+        #[arg(long, value_name = "ENV_VAR")]
+        key_env: Option<String>,
     },
 }
 
@@ -514,6 +552,27 @@ fn main() -> Result<()> {
         }
         Cmd::Status { snapshot: dir } => status(&dir)?,
         Cmd::Serve { args, opts } => serve(args, opts)?,
+        Cmd::Demo(DemoCmd::Run { bind, requests, keep_running }) => {
+            understudy::demo::run(&bind, requests, keep_running)?;
+        }
+        Cmd::Demo(DemoCmd::Lead { bind }) => {
+            let l = understudy::demo::lead(&bind)?;
+            eprintln!("understudy demo lead: POST http://{}/v1/systemone (model {}); run understudy serve --lead-url http://{}/v1/systemone", l.addr, understudy::demo::MODEL, l.addr);
+            let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM])?;
+            signals.forever().next();
+        }
+        Cmd::Demo(DemoCmd::Send { to, requests, key_env }) => {
+            let headers = match key_env {
+                Some(v) => vec![("x-understudy-key".to_string(), std::env::var(&v).with_context(|| format!("--key-env {v}: not set"))?)],
+                None => vec![],
+            };
+            let s = understudy::demo::send(&to, requests, &headers, |s| {
+                if s.sent % 50 == 0 {
+                    eprintln!("understudy demo: {:>3} requests: {:>3} answered by the lead, {:>3} locally", s.sent, s.lead, s.local);
+                }
+            })?;
+            println!("{}", serde_json::to_string_pretty(&understudy::demo::summary_json(&s))?);
+        }
     }
     Ok(())
 }

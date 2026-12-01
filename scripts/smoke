@@ -4,6 +4,7 @@
 #   - the model-free replay benchmark from docs/examples.md, written outside the checkout
 #   - `understudy serve` in shadow mode with --no-capture --no-snapshots (docs/security.md), against an unreachable lead:
 #     /healthz answers, a request is a 502 tagged `x-understudy: error`, nothing is written, and SIGTERM exits 0
+#   - `understudy demo run`: the bundled demo lead, serve, and traffic; some requests are answered locally
 #   - the container entrypoint's argument handling, with a stand-in binary
 # Usage: scripts/smoke (after `cargo build --release` and `cd bench && go build -o ../target/understudy-bench .`)
 set -euo pipefail
@@ -41,6 +42,10 @@ code=$(curl -s -o /dev/null -D "$work/h" -w '%{http_code}' "http://127.0.0.1:$po
 kill -TERM "$pid"
 wait "$pid" || { echo "serve: non-zero exit after SIGTERM" >&2; cat "$work/serve.log" >&2; exit 1; }
 [ ! -e understudy-capture.jsonl ] && [ ! -e understudy-snapshots ] || { echo "serve wrote files with --no-capture --no-snapshots" >&2; exit 1; }
+
+step "demo (docs/getting-started.md)"
+"$bin" demo run --bind 127.0.0.1:0 > "$work/demo.json" 2>/dev/null
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["errors"] == 0 and d["answered_locally"] > 0, d' "$work/demo.json"
 
 step "container entrypoint"
 mkdir stub && printf '#!/bin/sh\necho "$*"\n' > stub/understudy && chmod +x stub/understudy
