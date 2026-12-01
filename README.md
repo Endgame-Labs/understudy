@@ -40,7 +40,7 @@ Prebuilt binaries ship for Linux and macOS (`x86_64` and `aarch64`). [docs/insta
 |---|---|
 | Homebrew | `brew install endgame-labs/oss/understudy` |
 | Shell installer | `curl -fsSL https://github.com/endgame-labs/understudy/releases/latest/download/understudy-installer.sh \| sh` |
-| Debian and Ubuntu (`amd64`) | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.3.0/understudy_0.3.0_amd64.deb && sudo apt install ./understudy_0.3.0_amd64.deb` |
+| Debian and Ubuntu (`amd64`) | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.3.1/understudy_0.3.1_amd64.deb && sudo apt install ./understudy_0.3.1_amd64.deb` |
 | Container image | `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:latest --require-key-env UNDERSTUDY_KEY --lead-url <URL>` |
 | Source (Rust 1.89+) | `cargo install --git https://github.com/endgame-labs/understudy` |
 
@@ -117,7 +117,7 @@ Supported leads ([docs/leads](docs/leads/README.md)):
 
 ## Status and versioning
 
-Understudy is pre-1.0 and follows [Semantic Versioning](https://semver.org/). The current release is `v0.3.0`. Before 1.0, patch releases (`0.x.Y`) contain fixes only, and minor releases (`0.X.0`) add features or change behavior. Release notes are in [CHANGELOG.md](CHANGELOG.md), and the release process is in [RELEASING.md](RELEASING.md).
+Understudy is pre-1.0 and follows [Semantic Versioning](https://semver.org/). The current release is `v0.3.1`. Before 1.0, patch releases (`0.x.Y`) contain fixes only, and minor releases (`0.X.0`) add features or change behavior. Release notes are in [CHANGELOG.md](CHANGELOG.md), and the release process is in [RELEASING.md](RELEASING.md).
 
 ## Contributing
 

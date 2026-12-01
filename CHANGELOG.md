@@ -6,6 +6,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+Security and correctness fixes: a revoked key stops getting local answers at once, the caller check and tenant header
+are tighter, a namespace that can never learn fails startup or `/healthz` instead of looking healthy, and the documented
+no-write trial writes nothing.
+
 ### Added
 
 - CI and `scripts/set-version` run `scripts/check-root`, which fails when the repository root holds a file or directory
@@ -267,7 +273,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.1
 [0.3.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.0
 [0.2.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.2.0
 [0.1.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.2
