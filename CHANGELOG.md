@@ -6,6 +6,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-01
+
+Documentation that matches the code: what `serve` writes to disk, which leads work, what graduation guarantees, and how
+accurate the benchmark results are against the ground truth, not only against the lead.
+
 ### Fixed
 
 - The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use
@@ -127,7 +132,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.1
 [0.1.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0
 [0.1.0-preview.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.2
 [0.1.0-preview.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.1
