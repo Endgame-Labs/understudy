@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/art/understudy.dark.gif">
-    <img width="654" alt="Understudy: a little theatre stage where a figure stands in a pool of light between tied-back curtains, raises its arms, and bows." src="docs/art/understudy.light.gif">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/art/understudy.dark.png">
+    <img width="654" alt="Understudy: a little theatre stage where a figure stands in a pool of light between tied-back curtains." src="docs/art/understudy.light.png">
   </picture>
 </p>
 
