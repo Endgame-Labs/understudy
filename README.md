@@ -7,232 +7,129 @@
 
 # understudy
 
-Understudy is a drop-in, CPU-only proxy for System One models such as Jev, Rune, and Clef (the "lead" models).
+Understudy is a drop-in, CPU-only HTTP proxy for System One decision models (such as TypeSafe Jev, Fireworks Rune, and Cloudflare Clef) and the OpenAI Decisions API. When pipelines, ETL jobs, event reactors, and agent loops ask the same narrow questions millions of times, Understudy forwards requests to the lead model, trains small per-question CPU models (*understudents*) on the lead's answers, and answers locally once an understudent reaches statistical agreement with the lead. Low-volume workloads do not need it.
 
-System One models are cheap and fast enough that they spread into infrastructure: data pipelines, ETL, MapReduce jobs, event reactors, and Kafka consumers. At that volume, the same narrow questions get asked millions of times, and the lead bill grows with them (Jevons paradox). Understudy is for that situation. If your System One volume is small, you don't need it.
+At volume, local answers lower cost, reduce latency, and keep serving through lead outages. At the measured Jev and Rune rate ($0.042 per million uncached input tokens for a 3,000-byte state), 80% coverage (about 72% net of audits) saves about $45 per million calls and $45,000 per billion calls against about $2 of CPU time per billion calls for a lightweight design (about $830 for an encoder design). At larger-model rates ($0.20 to $3.00 per million input tokens), savings are 5 to 70 times higher ([Cost at scale](docs/benchmarks.md#cost-at-scale)). Lightweight designs answer in 0.07 to 0.24 ms at p50 compared with 78 to 82 ms for Jev, and graduated questions keep answering from disk snapshots when the lead is slow, rate-limited, or unreachable.
 
-Understudy forwards each request to the lead and trains small CPU models, *understudents*, on the lead's answers: an extremely narrow distillation of "What Would Jev Do?". Several understudent designs compete on each type of request. When one reaches near-parity with the lead, it graduates, and Understudy answers that question itself instead of calling the lead.
+## How it works
 
-It never stops auditing graduated understudents against the lead. Requests drift, outliers appear, and cardinality grows, so any understudent that slips is demoted and the question goes back to the lead.
+Understudy accepts System One requests on `POST /v1/systemone` (`noul`, `choice`, and `score` questions) and OpenAI Decisions requests on `POST /v1/decisions` (`predicate`, `choice`, and `score` questions). Each distinct question is identified by its specification (type, instructions, and criteria), not by its field name.
 
 ```mermaid
-flowchart TD
-    C["caller"] -->|"request"| U(("understudy"))
-    U -->|"graduated"| S["Student answers"]
-    U -->|"not graduated"| L["Lead answers<br/>(Jev/Rune/etc.)"]
-    S --> R["response"]
+flowchart LR
+    C["Caller"] --> U["understudy serve"]
+    U --> G{"Graduated, confident, not novel?"}
+    G -->|"yes"| S["Understudent answers locally"]
+    G -->|"no"| L["Lead answers unchanged"]
+    S --> R["Response"]
     L --> R
-    R -->|"same API, same shape"| C
-    L -.->|"examples"| T["understudents<br/>(design race per question)"]
-    T -.->|"graduation"| U
+    S -.->|"sampled audit"| L
+    L -.->|"learning queue"| T["Refit, 5-fold CV, Wilson gate"]
+    T -.->|"graduate or demote"| U
 ```
 
-Most understudent designs are a linear model over one of three inputs: hashed word and character n-grams, structural
-features of the text, or EmbeddingGemma 2 vectors. There are 11 designs ([docs/understudents](docs/understudents/README.md)).
+For each question, Understudy retains up to 2,000 recent lead answers and refits every 100 new examples using 5-fold out-of-fold cross-validation. Eleven understudent designs cover hashed n-grams, structural features, retrieval, regex rules, and EmbeddingGemma 2 vectors ([docs/understudents](docs/understudents/README.md)); in the default `auto` mode, candidate designs race per question and one passing candidate serves.
 
-## Production Loop
+A question graduates when its out-of-fold agreement with the lead clears a 95% Wilson lower bound (default target 0.90 across at least 30 rows, plus a 0.80 minority-class bound across at least 15 rows). Graduated questions answer confident, in-distribution requests locally (`x-understudy: local`, all-zero `usage`), and forward novel or low-confidence states to the lead (`x-understudy: lead`, exact upstream bytes, status, and `Retry-After`). A request is answered locally only when every question in it qualifies. About 1 in 10 local answers (`--audit-rate`) is audited in the background against the lead, and a failing audit window demotes the question back to the lead. Crash-safe snapshots persist learned state across restarts, and `SIGTERM` or `SIGINT` drains in-flight audits and learning before saving.
 
-A request is answered by its understudent only when the question has graduated ([graduation statistics](docs/graduation.md)).
-Otherwise, the lead answers, and the request becomes a training example. Sampled audits compare the understudent with the
-lead, and bad audits demote it.
+## Install
 
-```mermaid
-flowchart TD
-    R["live request"] --> G{"graduated, confident,<br/>not novel?"}
-    G -- "yes" --> S["understudent answers"]
-    G -- "no" --> L["lead model answers<br/>(returned to the caller)"]
-    L --> X["store the example"]
-    S --> AU["sampled audit:<br/>student vs lead"]
-    AU -- "agree" --> G
-    AU -- "bad audits" --> D["demote: back to the lead"]
+Prebuilt binaries ship for Linux and macOS (`x86_64` and `aarch64`). [docs/install.md](docs/install.md) covers `arm64` packages, SHA-256 checksum verification, container configuration, and pre-release tags.
+
+| channel | command |
+|---|---|
+| Homebrew | `brew install endgame-labs/oss/understudy` |
+| Shell installer | `curl -fsSL https://github.com/endgame-labs/understudy/releases/latest/download/understudy-installer.sh \| sh` |
+| Debian and Ubuntu (`amd64`) | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.3.0/understudy_0.3.0_amd64.deb && sudo apt install ./understudy_0.3.0_amd64.deb` |
+| Container image | `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:latest --require-key-env UNDERSTUDY_KEY --lead-url <URL>` |
+| Source (Rust 1.89+) | `cargo install --git https://github.com/endgame-labs/understudy` |
+
+## Quick start
+
+`understudy demo run` exercises the full proxy lifecycle with no lead account, no credentials, no model download, and no disk writes:
+
+```bash
+understudy demo run
 ```
 
-## Learning/Graduation Loop
+In one process, it starts a built-in demo lead (replaying 600 recorded Rune answers for the synthetic `output_kind` dataset), an in-memory `understudy serve` with the `keywords` understudent, and a caller sending the 600 requests in order. In about a second on a laptop, the question graduates after 100 examples (first local answer at request 102) and answers 291 of 600 requests locally (48.5%), at 97.9% agreement with the lead and 95.8% accuracy against the ground truth (matching the lead alone).
 
-In `auto` mode, every candidate design is refit on each question's examples, and only one that clears the bar may serve.
-
-```mermaid
-flowchart TD
-    E["examples accumulate<br/>per question"] --> F["each refit: fit every candidate<br/>(keywords, shape, checklist, memo,<br/>deep, probe, ...)<br/>with grouped out-of-fold CV"]
-    F --> B{"clears the bar?<br/>Wilson lower bound<br/>+ minority-class agreement"}
-    B -- "none" --> E
-    B -- "one or more" --> P["auto picks the best<br/>(the cheaper one when close)"]
-    P --> SV["it serves"]
-    SV -- "audits demote it" --> E
-```
-
-## Scope
-
-Understudy targets narrow, repetitive decisions: yes/no gates, classification, routing, triage, moderation, relevance,
-and judging. In questions such as "Is this support ticket urgent?", "Does this passage mention a refund?", and "Is this
-tool output an error?", the question is fixed and only the content varies. A small model can learn these from a few
-hundred lead answers.
-
-Understudy does not help with broad single-question decisions over large state spaces, such as choosing a move in a game.
-Those questions stay on the lead and never graduate; they cost only the forwarding overhead (about 0.3 ms per call, with
-no extra lead spend). Decisions that compare two changing texts (a fresh query against a fresh passage, as in search
-relevance or reranking) are also lead-only for these small models. Because nothing is answered locally until it
-graduates, a question that cannot be learned stays on the lead.
+Pass `--keep-running` to leave the proxy listening for manual `curl` calls, or run `understudy demo lead` and `understudy demo send` around a separate `understudy serve` process. With the container image, run `docker run --rm ghcr.io/endgame-labs/understudy:latest demo run`. See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 
 ## Setup
 
-New to Understudy? [Getting started](docs/getting-started.md) goes from install to a locally answered question in about
-ten minutes with `understudy demo run`, which needs no lead account.
+Start in `--mode shadow` to forward every request to the lead, train in the background, and log candidate local answers without returning them to callers:
 
-1. **Install**
+```bash
+understudy serve --mode shadow \
+  --lead-url https://api.typesafe.ai/v1/systemone \
+  --route-key-env lead=TYPESAFE_API_KEY
+```
 
-   Pick one channel. [docs/install.md](docs/install.md) has the details and checksum verification.
+Drop `--mode shadow` to run in the default `serve` mode, which answers graduated questions locally with no restart. Add `--no-capture --no-snapshots` for an in-memory trial that writes nothing to disk, and `--no-model-download` to skip the background 1.5 GB EmbeddingGemma 2 download and race only model-free designs.
 
-   - Homebrew: `brew install endgame-labs/oss/understudy`
-   - Shell installer: `curl -fsSL https://github.com/endgame-labs/understudy/releases/latest/download/understudy-installer.sh | sh`
-   - Debian and Ubuntu: `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.3.0/understudy_0.3.0_amd64.deb && sudo apt install ./understudy_0.3.0_amd64.deb`
-   - Docker: `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:latest --require-key-env UNDERSTUDY_KEY --lead-url <URL>` (callers send `X-Understudy-Key`)
-   - From source: `cargo install --git https://github.com/endgame-labs/understudy`
+Supported leads ([docs/leads](docs/leads/README.md)):
 
-2. **Run**
+- **System One** (`POST /v1/systemone`): [TypeSafe Jev](docs/leads/typesafe-jev.md) (`export TYPESAFE_BASE_URL=http://127.0.0.1:8787`), [Fireworks Rune](docs/leads/fireworks-rune.md), [Cloudflare Clef](docs/leads/cloudflare-clef.md) (`--clef-route`), and OpenAI-compatible chat endpoints (`--chat-route`).
+- **OpenAI Decisions API** (`POST /v1/decisions`): [docs/leads/openai-decisions.md](docs/leads/openai-decisions.md). Pass `--decisions-route MODEL=URL`, configure a `kind = "decisions"` lead, or pass a `--lead-url` ending in `/decisions`, and point a dedicated decisions client at `http://127.0.0.1:8787/v1`. Never set a global `OPENAI_BASE_URL`, because non-decision paths return 404 and are not forwarded.
 
-   ```bash
-   understudy serve --lead-url <your lead's /v1/systemone URL>
-   ```
+### Modes and operational flags
 
-   It forwards every request to the lead until a question graduates, then answers that question itself; add `--mode shadow` to watch without answering. By default it writes a capture log (`understudy-capture.jsonl`) and snapshots (`understudy-snapshots/`) in the working directory; add `--no-capture --no-snapshots` to keep everything in memory. See [security](docs/security.md#what-it-writes-to-disk) for what they hold. Before answering production traffic locally, follow the [production pilot](docs/production-pilot.md): shadow mode, independent labels, per-class errors, p99 latency, and rollback thresholds.
-
-3. **Point your app at it**
-
-   Point your app at it. If you use the TypeSafe SDK, that's one environment variable, no code change (it only affects the TypeSafe SDK):
-
-   ```bash
-   export TYPESAFE_BASE_URL=http://127.0.0.1:8787
-   ```
-
-   The same works with [TypeSafe Jev](docs/leads/typesafe-jev.md), [Fireworks Rune](docs/leads/fireworks-rune.md), [Cloudflare Clef](docs/leads/cloudflare-clef.md), OpenAI-compatible chat endpoints (the `chat` adapter), and [OpenAI's Decisions API](docs/leads/openai-decisions.md) (callers send `POST /v1/decisions`).
-
-   Any HTTP client can send the same request with curl:
-
-   ```bash
-   curl -s http://127.0.0.1:8787/v1/systemone \
-     -H 'content-type: application/json' \
-     -d '{
-       "model": "jev-latest",
-       "questions": {
-         "urgent": {
-           "type": "noul",
-           "instructions": "Is this support ticket urgent?",
-           "criteria": {
-             "true": "the customer cannot work, loses money, or reports a security problem",
-             "false": "a question, a request, or a complaint that can wait"
-           }
-         }
-       },
-       "state": {
-         "subject": "Cannot log in since this morning",
-         "body": "Our whole team is locked out and we have a launch today."
-       }
-     }'
-   ```
-
-### Modes
-
-| `--mode` | Behavior |
+| flag | behavior |
 |---|---|
-| `forward` | Forwards every request to the lead and logs it. Does not train. |
-| `shadow` | Watch only: forwards every request to the lead, trains on its answers in the background, and logs the candidate local answer. Never answers locally. |
-| `serve` (default) | Forwards every request to the lead until a question graduates, then answers that question locally when it is confident. Demotes it on bad audits. No restart is needed. |
-| `race` | Calls the lead and the local model concurrently and returns whichever valid answer finishes first. |
+| `--mode serve` (default) | Forwards requests until a question graduates, then answers confident, in-distribution requests locally and demotes on bad audits. |
+| `--mode shadow` | Forwards every request, trains in the background, and logs candidate local answers without serving them. |
+| `--mode race` | Calls the lead and the local model concurrently and returns whichever valid answer finishes first. |
+| `--mode forward` | Forwards every request and writes the capture log without training. |
+| `--require-key-env VAR` | Requires `X-Understudy-Key` or `Authorization: Bearer` matching `$VAR` on every path except `GET /healthz`. |
+| `--tenant-header NAME` | Isolates namespaces, learners, and snapshots per header value on a shared route. |
+| `--graduation sequential` | Controls false graduations across repeated refits and competing candidates (opt-in; default is `pointwise`). |
 
-See [docs/benchmarks.md](docs/benchmarks.md) for offline replay benchmarking and [docs/examples.md](docs/examples.md) for end-to-end examples.
+`GET /healthz` and `GET /status` report server health and each question's state (`learning`, `graduated`, `demoted`, or `lead_only`). Before enabling local answers on production traffic, follow the [production pilot](docs/production-pilot.md) (shadow mode on time-ordered traffic, independent labels, per-class error rates, p99 latency, and rollback thresholds) and review [docs/security.md](docs/security.md).
 
-## API
+## Limitations
 
-Request body: `{"model", "questions": {name: {"type", "instructions", "criteria"}}, "state": any JSON}`. Supported question types are `noul` (yes/no), `choice` (one of several options), and `score` (ordered levels).
-
-Response body: `{"model", "answers": {name: answer}, "usage": {...}}`.
-
-- Forwarded responses return the lead's exact bytes with `x-understudy: lead`. Upstream errors (400, 402, 413, 422, 429, and 503 with `Retry-After`) pass through unchanged.
-- Local responses return `x-understudy: local` and all-zero `usage` fields. In `serve` mode, a request is answered locally only if every question in the request qualifies.
-- `GET /healthz` and `GET /status` report server health and each question's state (`learning`, `graduated`, `demoted`, `lead_only`).
-
-See [docs/api.md](docs/api.md) for the full contract and `curl` examples.
-
-## Graduation
-
-Each question retains its 2,000 most recent lead answers. Every 100 examples, Understudy refits the model and computes 5-fold out-of-fold predictions. A question graduates at the lowest confidence threshold where the out-of-fold predictions at or above that threshold satisfy both conditions:
-
-- The Wilson lower bound of agreement with the lead is at least 0.90 across at least 30 rows.
-- The minority class agrees at a Wilson lower bound of at least 0.80.
-
-One-sided variants allow a yes/no question to graduate on "no" only or "yes" only. After graduation, roughly 1 in 10 local answers is audited against the lead. A Wilson bound over the last 100 audits demotes the question if it has drifted. Input states outside the observed training distribution are forwarded as novel. Passing `--graduation sequential` (opt-in) allocates the error budget across refits so repeated evaluations do not graduate a below-target question by chance. See [docs/graduation.md](docs/graduation.md#guarantees).
-
-| | `pointwise` (default) | `--graduation sequential` |
-|---|---|---|
-| each refit's test (agreement with the lead, out of fold, 95% Wilson) | controlled | controlled, at a stricter z |
-| repeated looks across refits | not controlled | controlled (alpha spent over attempts, at most 0.05 in total) |
-| several candidates in one attempt (`auto`, `ladder`) | not controlled | controlled (Bonferroni) |
-| the 50-threshold scan within one attempt | not controlled | not controlled (`--abstain calibrated` removes it) |
-| accuracy against a ground truth | not tested | not tested |
-
-Both policies rely on audits and demotion after graduation, and those act only after wrong local answers have reached callers. With one local answer in ten audited and demotion judged from 20 audits, a bad learner answers about 200 times before it can be demoted. The expected number of wrong local answers before demotion is about 100 at 50% agreement with the lead, 68 at 70%, 84 at 80%, 150 at 85%, and 300 at 88% ([the arithmetic](docs/graduation.md#wrong-answers-before-demotion)). The default stays `pointwise`; `--graduation sequential` is recommended for new routes where a wrong local answer is costly.
-
-## Benchmarks
-
-Every call answered locally avoids a paid lead call. Savings grow linearly with call volume while the understudent uses only CPU time. At the measured lead rate, 80% coverage (72% net of audits) saves about $45,000 per billion calls against about $2 of CPU time with a lightweight design (about $830 with an encoder design), and 5 to 70 times that amount at larger-model prices ([Cost at scale](docs/benchmarks.md#cost-at-scale)). Local inference also lowers latency (about 0.1 ms versus ~80 ms for the lead) and continues serving graduated questions when the lead is slow or unreachable. Coverage is not free of errors: the table below reports the accuracy each result cost or gained against calling the lead every time.
-
-The benchmark suite covers 11 synthetic question types (the datasets in [data/](data/README.md)) across both leads with all model designs competing (replay, cold start, target 0.90). Coverage is the share of calls answered locally. Agreement is the share of those local answers that equal the lead's. Accuracy is against each item's ground-truth label over all 600 calls (local and forwarded), next to the lead's own accuracy on the same calls; the change in parentheses is the difference in correct answers out of 600. The rows are `auto`, the default design:
-
-| question type | Jev: coverage @ agreement | Jev: accuracy vs lead-only | Rune: coverage @ agreement | Rune: accuracy vs lead-only | `auto` served (local latency) |
-|---|---:|---:|---:|---:|---|
-| pairwise preference | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | keywords (**~0.2 ms**) |
-| yes/no gate | **69%** @ 91.5% | 94.5% vs 99.7% (−31) | **70%** @ 92.3% | 94.7% vs 99.7% (−30) | deep (~65-90 ms) |
-| classify tool output | **55%** @ 98.5% | 95.5% vs 96.3% (−5) | **64%** @ 97.9% | 95.5% vs 95.8% (−2) | keywords, then deep |
-| yes/no gate (retry?) | **53%** @ 93.4% | 96.5% vs 100.0% (−21) | **51%** @ 94.8% | 97.3% vs 100.0% (−16) | probe, then deep |
-| error detection | **25%** @ 98.0% | 95.0% vs 94.5% (+3) | **39%** @ 97.4% | 92.7% vs 92.3% (+2) | deep / `probe` |
-| passage relevance, triage score | 11-14% | −2 to −3 | 0-16% | 0 to −3 | deep, partial |
-| lookups, graded sentiment, needles in long text | 0% | lead-only | 0% | lead-only | **lead-only** |
-
-High agreement does not mean no accuracy loss. Where the lead is close to the ground truth (the first, second, and fourth rows), every disagreement is a wrong answer, so a design that clears the 0.90 agreement target loses 2.7 to 5.2 points of accuracy at that coverage; the benchmark marks those three `auto` results harmful. A design picked on labeled data stays within 3 correct answers of the lead at lower coverage: `probe` at 78% on pairwise preference, a cheap design at 25-27% on the two yes/no gates. `auto` has no ground truth and does not avoid the harmful design, so evaluate a question on labeled data before serving it where accuracy matters, and pin the design or raise `--target` ([Agreement and accuracy](docs/benchmarks.md#agreement-and-accuracy), [Limitations](docs/benchmarks.md#limitations)).
-
-Lead latency is ~80-90 ms. The lightweight designs answer in about 0.1 ms and the deep encoder design in about 65-90 ms.
-
-See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/benchmarks.md#results](docs/benchmarks.md#results) for the full results table, per-design latency, per-design coverage and accuracy, limitations, and caveats.
+- **Narrow, repetitive text questions only.** Understudy targets fixed questions such as "Is this support ticket urgent?", "Does this passage mention a refund?", and "Is this tool output an error?". Broad single-question decisions over large state spaces, lookups, graded sentiment, needles in long text, heavily skewed classes, and comparisons of two changing texts (such as search reranking) stay lead-only or reach low coverage, adding 0.27 to 0.48 ms p50 forwarding overhead in shadow mode. Image inputs and Box questions are forwarded opaque and never learned.
+- **Agreement with the lead is not ground-truth accuracy.** Graduation, audits, and demotion measure agreement with the lead, not accuracy against independent labels. On synthetic benchmarks where the lead is 99.7% to 100% accurate, `auto` at the default 0.90 target loses 2.7 to 5.2 percentage points of accuracy (16 to 31 more wrong answers out of 600 than the lead alone) on three of seven graduating questions, where the benchmark marks `auto` harmful. `auto` has no ground truth and does not avoid harmful designs; evaluate on labeled data, pin a design or raise `--target`, and run a [production pilot](docs/production-pilot.md) where accuracy matters ([Agreement and accuracy](docs/benchmarks.md#agreement-and-accuracy)).
+- **Audits demote only after wrong answers reach callers.** At the default 1-in-10 audit rate with demotion judged from 20 audits over a 100-audit window, a bad learner answers about 200 times before demotion is possible, producing about 68 to 100 expected wrong local answers at 50% to 75% agreement, 150 at 85%, and 303 at 88%. The default `pointwise` policy does not control false graduations across repeated refits, competing candidates, or threshold scans; `--graduation sequential` controls repeated refits and candidates, and `--abstain calibrated` removes the threshold scan ([Guarantees](docs/graduation.md#guarantees)).
+- **Data written to disk and sent on audits.** `understudy serve` writes `understudy-capture.jsonl` and `understudy-snapshots/` in the working directory by default (`0600` files and `0700` directories; pass `--no-capture --no-snapshots` to disable). Snapshots store state hashes, lead answers, and model features (embedding vectors allow approximate text recovery, and `rules` stores verbatim state text). Sampled audits send locally answered states to the lead in the background, and routes without a configured lead key forward the caller's `Authorization` header on both forwarded requests and audits ([Security](docs/security.md)).
+- **Listener authentication and multi-tenancy.** `serve` binds `127.0.0.1:8787` with no TLS and no listener authentication unless `--require-key-env` is set (the container image binds `0.0.0.0:8787` only when `--require-key-env` is given). On routes without their own lead key, local answers require the lead to have accepted the same `Authorization` header within `--caller-check-secs` (default 600), so those routes cannot serve locally during a lead outage immediately after a restart. Without `--tenant-header`, all callers of a route and model share one set of learners and snapshots.
+- **Encoder CPU latency and platform support.** Lightweight designs (`keywords`, `shape`, `checklist`, and `lite`) answer in 0.07 to 0.24 ms at p50, whereas encoder designs (`probe`, `deep`, and `net`) run EmbeddingGemma 2 on CPU and take tens of milliseconds (`deep`: 66 to 89 ms at p50, comparable to a lead call); use `--mode race` or `--prefer-fast` when encoder latency matters. Understudy supports Unix platforms (`x86_64` and `aarch64` Linux and macOS) only.
 
 ## Documentation
 
 | page | contents |
 |---|---|
-| [docs/getting-started.md](docs/getting-started.md) | install, the built-in demo, reading the answers, and what to try next |
-| [docs/how-it-works.md](docs/how-it-works.md) | request flow, shadow vs. serve, question lifecycle, novelty forwarding, learning queue, namespaces |
-| [docs/diagrams.md](docs/diagrams.md) | further diagrams: request lifecycles, cost at scale, coverage by question, design race, ladder, question fit |
-| [docs/graduation.md](docs/graduation.md) | out-of-fold CV, Wilson bounds, graduation modes, refits, audits, demotion, worked calculations |
-| [docs/understudents/README.md](docs/understudents/README.md) | model design comparison table and selection criteria |
-| [docs/understudents/lite.md](docs/understudents/lite.md) | input-embedding mean and max pooling, microsecond latency, topic and keyword signals |
-| [docs/understudents/keywords.md](docs/understudents/keywords.md) | hashed character and word n-grams, no neural network |
-| [docs/understudents/probe.md](docs/understudents/probe.md) | layer-8 token mean from the encoder, linear probe |
-| [docs/understudents/deep.md](docs/understudents/deep.md) | per-token states, mean/max or learned attention pooling (default) |
-| [docs/understudents/neighbors.md](docs/understudents/neighbors.md) | cosine nearest-neighbor vote over past lead answers |
-| [docs/understudents/shape.md](docs/understudents/shape.md) | structural features: lengths, shares, markers, JSON types |
-| [docs/understudents/blend.md](docs/understudents/blend.md) | n-grams, structural features, and input embeddings in one model |
-| [docs/understudents/net.md](docs/understudents/net.md) | small neural network over encoder and structural features |
-| [docs/understudents/checklist.md](docs/understudents/checklist.md) | greedily learned decision list of one-feature rules, abstains when none fires |
-| [docs/understudents/memo.md](docs/understudents/memo.md) | exact and near-duplicate retrieval of past answers |
-| [docs/understudents/rules.md](docs/understudents/rules.md) | LLM-generated regex rules validated on held-out examples |
-| [docs/understudents/ladder.md](docs/understudents/ladder.md) | tiered evaluation ordered from cheapest to most expensive; the cheapest eligible tier answers |
-| [docs/understudents/auto.md](docs/understudents/auto.md) | per-question candidate racing and lead-only fallback |
-| [docs/leads/README.md](docs/leads/README.md) | per-lead setup pages: TypeSafe Jev, Fireworks Rune, Cloudflare Clef, and the OpenAI Decisions API |
-| [docs/security.md](docs/security.md) | data Understudy sees and writes to disk, listener address, key handling |
-| [docs/install.md](docs/install.md) | install channels, checksum verification, container port and volume |
-| [docs/api.md](docs/api.md) | request and response schema, error passthrough, modes, flags, status endpoints, capture log, limits |
-| [docs/examples.md](docs/examples.md) | graduating a gate, lead-only fallback on broad questions, replay benchmarking, train ladder |
-| [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, metrics, agreement versus ground-truth accuracy, cost at scale, per-question results, limitations |
-| [docs/production-pilot.md](docs/production-pilot.md) | shadow mode on time-ordered traffic, evaluation against independent labels, per-class errors, p99 latency, rollback thresholds, canary, monitoring |
-| [SPEC.md](SPEC.md) | wire types, statistical formulas, file formats, CLI flags, snapshot format |
-| [AGENTS.md](AGENTS.md) | repository conventions for coding agents |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and sending a pull request |
-| [SECURITY.md](SECURITY.md) | reporting a vulnerability privately |
-| [CHANGELOG.md](CHANGELOG.md) | changes in each release |
-| [RELEASING.md](RELEASING.md) | versioning and the release steps |
-| [TODO.md](TODO.md) | pending benchmarks, planned model designs, preview-release checklist, post-release work |
-| [bench/](bench/) | `understudy-bench`, the Go harness for dataset synthesis, lead collection, replay, and reporting |
+| [docs/getting-started.md](docs/getting-started.md) | install, `understudy demo run`, three-process demo, and reading response headers |
+| [docs/how-it-works.md](docs/how-it-works.md) | request flow, modes, question lifecycle, novelty forwarding, learning queue, and namespaces |
+| [docs/graduation.md](docs/graduation.md) | out-of-fold CV, Wilson bounds, sequential graduation, audits, demotion, and guarantees |
+| [docs/understudents/README.md](docs/understudents/README.md) | comparison and selection guide for all 11 understudent designs, `ladder`, and `auto` |
+| [docs/leads/README.md](docs/leads/README.md) | lead setup for TypeSafe Jev, Fireworks Rune, Cloudflare Clef, and the OpenAI Decisions API |
+| [docs/install.md](docs/install.md) | install channels, SHA-256 checksums, container configuration, and verification |
+| [docs/api.md](docs/api.md) | wire contract, error passthrough, modes, flags, status endpoints, capture log, and limits |
+| [docs/security.md](docs/security.md) | data visibility, files on disk, listener authentication, caller checks, and key handling |
+| [docs/production-pilot.md](docs/production-pilot.md) | shadow mode, independent evaluation sets, per-class errors, p99 latency, canary, and rollback |
+| [docs/benchmarks.md](docs/benchmarks.md) | replay methodology, cost at scale, accuracy versus agreement, per-question results, and limitations |
+| [docs/examples.md](docs/examples.md) | graduating a gate, lead-only fallback, offline replay benchmarking, and training ladders |
+| [docs/diagrams.md](docs/diagrams.md) | additional lifecycle, cost, coverage, and design-race diagrams |
+| [SPEC.md](SPEC.md) | precise reference for wire types, statistical formulas, CLI flags, and snapshot format |
+| [bench/](bench/) | `understudy-bench`, the Go harness for dataset synthesis, replay, and reporting |
+
+## Status and versioning
+
+Understudy is pre-1.0 and follows [Semantic Versioning](https://semver.org/). The current release is `v0.3.0`. Before 1.0, patch releases (`0.x.Y`) contain fixes only, and minor releases (`0.X.0`) add features or change behavior. Release notes are in [CHANGELOG.md](CHANGELOG.md), and the release process is in [RELEASING.md](RELEASING.md).
+
+## Contributing
+
+Building from source requires Rust 1.89 or newer, and the benchmark harness in [bench/](bench/) requires Go 1.24 or newer:
+
+```bash
+cargo test --release
+(cd bench && go vet ./... && go test ./...)
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for pull request conventions and test targets, [AGENTS.md](AGENTS.md) for documentation and repository conventions, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
 
 ## License
 
-Understudy is released under the MIT license (see [LICENSE](LICENSE)). `vendor/eg2cpu` is MIT OR Apache-2.0 (see its license files and `PATCHED.md`).
+Understudy is released under the MIT license ([LICENSE](LICENSE)). The vendored encoder in [vendor/eg2cpu](vendor/eg2cpu/) is licensed under MIT OR Apache-2.0 ([LICENSE-MIT](vendor/eg2cpu/LICENSE-MIT), [LICENSE-APACHE](vendor/eg2cpu/LICENSE-APACHE), and [PATCHED.md](vendor/eg2cpu/PATCHED.md)).
