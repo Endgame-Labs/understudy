@@ -27,6 +27,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Rust tests
         run: cargo test --release --locked
+        env:
+          # wall-clock latency bounds are asserted here only (see timing_asserts in tests/it/serve.rs)
+          UNDERSTUDY_TIMING_TESTS: "1"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: bench/go.mod

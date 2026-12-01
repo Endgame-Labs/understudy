@@ -825,7 +825,18 @@ fn shadow_adds_under_a_couple_of_milliseconds() {
     println!("shadow overhead over {n} calls with a 100 ms upstream (ms): direct p50 {:.3} p95 {:.3} p99 {:.3} | via serve p50 {:.3} p95 {:.3} p99 {:.3} | added p50 {:.3} p95 {:.3} p99 {:.3} mean {:.3}",
         q(&d, 0.5), q(&d, 0.95), q(&d, 0.99), q(&p, 0.5), q(&p, 0.95), q(&p, 0.99), q(&p, 0.5) - q(&d, 0.5), q(&p, 0.95) - q(&d, 0.95), q(&p, 0.99) - q(&d, 0.99), mean(&p) - mean(&d));
     let allowed = overhead_allowed(q(&d, 0.5));
+    if !timing_asserts() {
+        return;
+    }
     assert!(q(&p, 0.5) - q(&d, 0.5) < allowed, "added p50 {:.3} ms (direct {:.3}; allowed {allowed:.1})", q(&p, 0.5) - q(&d, 0.5), q(&d, 0.5));
+}
+
+/// Whether wall-clock performance bounds are asserted (`UNDERSTUDY_TIMING_TESTS=1`, set by the Linux CI job). Elsewhere
+/// the latency tests print their numbers and check only that every call succeeded: a shared or loaded machine (a macOS
+/// runner has taken 720 ms at p99 for a 100 ms upstream) makes wall-clock bounds flaky, and the invariants behind them
+/// have timing-free tests of their own.
+fn timing_asserts() -> bool {
+    std::env::var("UNDERSTUDY_TIMING_TESTS").is_ok_and(|v| v == "1")
 }
 
 /// The added p50 latency a wall-clock test accepts: 10 ms, or 15% of the direct call's p50 when the machine is so loaded
@@ -898,6 +909,10 @@ fn race_forwarded_calls_add_no_latency_to_the_lead() {
     // shared runner the direct call alone has taken 189 ms against a 100 ms upstream; the invariant itself is checked
     // without timing noise in the next test
     let allowed = overhead_allowed(md);
+    println!("race forwarded overhead (ms): direct p50 {md:.3}, via serve {mp:.3}, added {:.3}, allowed {allowed:.1}", mp - md);
+    if !timing_asserts() {
+        return;
+    }
     assert!(mp - md < allowed, "race adds {:.3} ms at p50 (direct {md:.3}, via {mp:.3}; allowed {allowed:.1})", mp - md);
 }
 
@@ -2319,6 +2334,8 @@ fn a_401_from_an_audit_or_a_race_lead_call_revokes_the_caller_at_once() {
         let up = Fake::start(revocable_lead(revoked.clone(), delay.clone()));
         let mut c = config(mode, &up.url(), &up.url());
         c.audit_rate = 1.0;
+        // a request never gives up on the namespace while the worker learns the previous answer (a loaded runner)
+        c.local_wait = Duration::from_secs(5);
         let srv = start(c).unwrap();
         graduate_for_good(&srv);
         // from here the lead is slow, so in race mode the local answer is returned first (not a timing assumption on
@@ -2351,6 +2368,7 @@ fn race_counts_and_marks_a_local_answer_withheld_from_an_unverified_caller() {
     let dir = tmp("race-unverified");
     let mut c = config(ServeMode::Race, &up.url(), &up.url());
     c.capture = Some(dir.join("c.jsonl"));
+    c.local_wait = Duration::from_secs(5);
     let srv = start(c).unwrap();
     graduate_for_good(&srv);
     let ag = agent();
@@ -2385,6 +2403,7 @@ fn the_lead_accepting_a_caller_for_one_model_or_tenant_does_not_verify_it_for_an
     let mut c = config(ServeMode::Serve, &up.url(), &up.url());
     c.routes = vec![Route { name: "lead".into(), pattern: "*".into(), url: up.url(), bearer: None, chat: None, clef: None, decisions: false, tenant: None }];
     c.tenant_header = Some("x-tenant".into());
+    c.local_wait = Duration::from_secs(5);
     let srv = start(c).unwrap();
     let ag = agent();
     let mut r = Xoshiro::new(4);
