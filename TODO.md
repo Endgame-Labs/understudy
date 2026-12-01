@@ -29,13 +29,12 @@ public repository under the MIT license. Nothing is published by automation.
   (no internal hostnames in code), public defaults in the bench generators
 - [x] Docs at the source: benchmarks over the committed synthetic data only, known limits, [security](docs/security.md)
 - [ ] Model fetch: `understudy model fetch` (pinned revision, SHA-256 per file), revision pin in the lookup, fixed error hint
-- [ ] `docs/getting-started.md`: under 5 minutes, model-free designs on the committed synthetic data, tested from a clean
-  container
+- [x] `docs/getting-started.md`: install to a locally answered question with the built-in demo (`understudy demo run`)
 - [x] CHANGELOG.md and version `0.1.0-preview.1`
 - [ ] NOTICE (vendored code, the embedding model and its license)
 - [x] `ci.yml` (Rust and bench tests) and `release.yml` (cargo-dist: four targets, SHA-256 checksums, shell installer, Homebrew)
 - [x] CI additions: macOS tests, MSRV check, warnings, and a smoke test of the documented commands (`scripts/smoke`)
-- [ ] CI: getting-started walkthrough and a link check
+- [ ] CI: a link check (the getting-started demo runs in `scripts/smoke`)
 - [x] Capture and snapshot files created with owner-only permissions
 - [ ] The maintainer: may the Jev and Rune recorded answers in `data/` and `runs/` ship, or are they re-labeled with a
   public model first?

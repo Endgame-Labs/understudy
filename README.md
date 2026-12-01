@@ -76,6 +76,9 @@ graduates, a question that cannot be learned stays on the lead.
 
 ## Setup
 
+New to Understudy? [Getting started](docs/getting-started.md) goes from install to a locally answered question in about
+ten minutes with `understudy demo run`, which needs no lead account.
+
 1. **Install**
 
    Pick one channel. [docs/install.md](docs/install.md) has the details and checksum verification.
@@ -196,6 +199,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/bench
 
 | page | contents |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | install, the built-in demo, reading the answers, and what to try next |
 | [docs/how-it-works.md](docs/how-it-works.md) | request flow, shadow vs. serve, question lifecycle, novelty forwarding, learning queue, namespaces |
 | [docs/diagrams.md](docs/diagrams.md) | further diagrams: request lifecycles, cost at scale, coverage by question, design race, ladder, question fit |
 | [docs/graduation.md](docs/graduation.md) | out-of-fold CV, Wilson bounds, graduation modes, refits, audits, demotion, worked calculations |

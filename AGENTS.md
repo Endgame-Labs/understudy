@@ -2,7 +2,7 @@
 
 Guidance for coding agents working in the Understudy repo. Read [README.md](README.md) first, then [docs/](docs/) for how
 it works ([how-it-works](docs/how-it-works.md), [graduation](docs/graduation.md),
-[understudents](docs/understudents/README.md), [api](docs/api.md), [examples](docs/examples.md),
+[understudents](docs/understudents/README.md), [api](docs/api.md), [getting started](docs/getting-started.md), [examples](docs/examples.md),
 [benchmarks](docs/benchmarks.md), and [security](docs/security.md)), and [SPEC.md](SPEC.md) for the precise reference
 (statistics, wire types, files, CLI, and snapshot format). Contribution steps are in [CONTRIBUTING.md](CONTRIBUTING.md);
 vulnerability reports follow [SECURITY.md](SECURITY.md). Changes are recorded in [CHANGELOG.md](CHANGELOG.md), and releases
