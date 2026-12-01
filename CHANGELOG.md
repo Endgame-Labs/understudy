@@ -10,19 +10,8 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 - The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use
   instead) is gone, and an unused variable in a test is removed. (#31)
-
-## [0.1.1] - 2026-12-01
-
-v0.1.0 was tagged, but its release workflow failed before it built anything, so v0.1.0 was never published. This release
-carries every change listed under 0.1.0 in
-[CHANGELOG.md](https://github.com/endgame-labs/understudy/blob/main/CHANGELOG.md), plus the fixes here: among them
-snapshots saved on `SIGTERM` and `SIGINT`, crash-safe saves, local answers only for callers the lead accepted, a listener
-key, and private file permissions.
-
-### Fixed
-
-- The release workflow retries the download of its build tool (`dist`). A transient download failure stopped the
-  v0.1.0 release before it built anything, so v0.1.0 was tagged but never published.
+- The release workflow retries the download of its build tool (`dist`). A transient download failure stopped the first
+  v0.1.0 release run before it built anything.
 - `docs/security.md` and the README say that `serve` writes the capture log and snapshots by default, show
   `--no-capture --no-snapshots` for an in-memory trial, and list what a snapshot keeps per design: a state hash and
   features, and the state text only for `rules`. The page said both files were opt-in. (#12)
@@ -127,8 +116,7 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.1
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0
 [0.1.0-preview.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.2
 [0.1.0-preview.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.1
