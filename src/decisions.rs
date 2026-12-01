@@ -229,7 +229,7 @@ pub fn to_systemone(req: &Value) -> Value {
 }
 
 /// One lead answer as a System One answer for the question it answers; None when it is a refusal, of another type, or
-/// unusable.
+/// unusable (a choice value the question does not list, or a score outside its levels).
 fn answer(q: &Value, a: &Value) -> Option<Value> {
     let qtype = q.get("type").and_then(Value::as_str)?;
     if a.get("type").and_then(Value::as_str) != Some(qtype) {
@@ -240,6 +240,9 @@ fn answer(q: &Value, a: &Value) -> Option<Value> {
         "choice" => {
             let keys: Vec<String> = q.get("choices")?.as_array()?.iter().map(|c| c.get("value").and_then(choice_key)).collect::<Option<_>>()?;
             let choice = choice_key(a.get("choice")?)?;
+            if !keys.contains(&choice) {
+                return None; // not a value this question has
+            }
             let mut probs = Map::new();
             for p in a.get("probabilities").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
                 if let (Some(k), Some(x)) = (p.get("value").and_then(choice_key), p.get("probability").filter(|x| x.is_number())) {
@@ -265,9 +268,9 @@ fn answer(q: &Value, a: &Value) -> Option<Value> {
                 let m: Map<String, Value> = probs.into_iter().enumerate().map(|(i, x)| (i.to_string(), x.unwrap())).collect();
                 return Some(json!({"type": "score", "probabilities": m}));
             }
-            // no full distribution: the nearest level to the score is the label
-            let s = a.get("score")?.as_f64()?;
-            Some(Value::String((s.round().max(0.0) as usize).min(k - 1).to_string()))
+            // no full distribution: the nearest level to the score is the label (a score outside the levels is unusable)
+            let s = a.get("score")?.as_f64().filter(|s| (0.0..=(k - 1) as f64).contains(s))?;
+            Some(Value::String((s.round() as usize).to_string()))
         }
         _ => None,
     }
@@ -461,5 +464,25 @@ mod tests {
         assert_eq!(so["answers"]["needs_reply"]["choice"], "true");
         // its errors are not Decisions responses
         assert!(lead_answers(&req, include_bytes!("../tests/it/fixtures/decisions/fireworks.invalid.response.json")).is_none());
+    }
+
+    #[test]
+    fn unusable_answers_are_left_out() {
+        let req: Value = serde_json::from_str(include_str!("../tests/it/fixtures/decisions/mixed.request.json")).unwrap();
+        let read = |answers: Value| -> Value { serde_json::from_slice(&lead_answers(&req, &serde_json::to_vec(&json!({"answers": answers})).unwrap()).unwrap()).unwrap() };
+        // a probability that is not a number, a choice value the question does not list, a score outside the levels
+        let a = read(json!([
+            {"type": "predicate", "name": "urgent", "probability": "0.9"},
+            {"type": "choice", "name": "team", "choice": "sales", "probabilities": [{"value": "billing", "probability": 0.2}, {"value": "engineering", "probability": 0.7}, {"value": "other", "probability": 0.1}]},
+            {"type": "score", "name": "severity", "score": 2.5},
+        ]));
+        assert_eq!(a["answers"], json!({}));
+        assert_eq!(read(json!([{"type": "score", "name": "severity", "score": -0.1}]))["answers"], json!({}));
+        // in range: the nearest level; a listed choice without probabilities is its label
+        assert_eq!(read(json!([{"type": "score", "name": "severity", "score": 1.6}]))["answers"]["severity"], "2");
+        assert_eq!(read(json!([{"type": "choice", "name": "team", "choice": "other"}]))["answers"]["team"], json!({"type": "choice", "choice": "other"}));
+        // not a Decisions response
+        assert!(lead_answers(&req, br#"{"answers": {"urgent": {"type": "noul", "noul": 0.9}}}"#).is_none());
+        assert!(lead_answers(&req, br#"{"answers": ["#).is_none());
     }
 }

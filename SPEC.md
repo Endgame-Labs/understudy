@@ -761,9 +761,10 @@ ids, statuses, phases, `detail`, and cache breakpoints dropped; a list of one us
 part, or an unknown item or part type, in `input` makes every question opaque (no state); one in a question's instructions, a
 duplicate choice value, or a malformed question makes that question opaque. `decisions::lead_answers` reads a 2xx response's
 ordered `answers` back by position (one per question, with the question's `name`, `null` when unnamed) or else by name:
-`probability` to `noul`, `[{value, probability}]` to `probabilities` (all classes present, else the label only), a score's
-`[{value, label, probability}]` to `probabilities` (else the level nearest `score`); refusals and answers of another type teach
-nothing. A local answer (`decisions::local_response`) is the Decisions shape: `{model, answers: [...], usage}` in question
+`probability` to `noul`, `[{value, probability}]` to `probabilities` (all classes present, else the label only, which must be
+one of the question's values), a score's `[{value, label, probability}]` to `probabilities` (else the level nearest `score`,
+which must be in [0, k-1]); refusals, answers of another type, and unusable answers teach nothing. A 2xx that is not a
+Decisions response (no `answers` array) teaches nothing, in a forward and in an audit alike; it is never read as System One. A local answer (`decisions::local_response`) is the Decisions shape: `{model, answers: [...], usage}` in question
 order, with `name` (`null` when unnamed), `probability` for a predicate, `choice` (typed as in the request),
 `probabilities: [{value, probability}]` in `choices` order and `confidence` for a choice, `score`,
 `probabilities: [{value, label, probability}]` and `confidence` for a score, and zero usage with `input_tokens_details`,

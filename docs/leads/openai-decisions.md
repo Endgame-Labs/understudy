@@ -82,7 +82,9 @@ The state is deterministic:
 
 The lead's answers are matched to questions by position when there is one answer per question carrying that question's
 `name` (`null` for an unnamed question), else by name. A choice answer without a complete probability list teaches its label;
-a score answer without one teaches the level nearest to its `score`.
+a score answer without one teaches the level nearest to its `score`. An answer that is unusable teaches nothing: a value of
+the wrong type, a probability outside [0, 1], a choice the question does not list, or a score outside its levels. A 2xx
+response without an `answers` array teaches nothing.
 
 ## Local answers
 

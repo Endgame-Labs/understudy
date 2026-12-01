@@ -1525,7 +1525,8 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             entry.insert("request".into(), captured_request(route2.decisions, &parsed));
             entry.insert("response".into(), bodies_json(&body));
         }
-        let body = learned.unwrap_or(body);
+        // a 2xx that is not a Decisions response is relayed but teaches nothing (it is never read as System One)
+        let body = if route2.decisions { learned.unwrap_or_default() } else { body };
         if mode == ServeMode::Forward {
             entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
             entry.insert("questions".into(), json!(basic_questions(&infos)));
@@ -1793,7 +1794,7 @@ fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstr
                     return;
                 }
             };
-            let body = if route.decisions && (200..300).contains(&u.status) { decisions::lead_answers(&parsed[decisions::ORIGINAL], &body).unwrap_or(body) } else { body };
+            let body = if route.decisions { (200..300).contains(&u.status).then(|| decisions::lead_answers(&parsed[decisions::ORIGINAL], &body)).flatten().unwrap_or_default() } else { body };
             entry.insert("usage".into(), usage_of(&body));
             match sh.find_namespace(&route, &model) {
                 Some(ns) => sh.enqueue(&ns, Job { entry, req: parsed, infos, status: u.status, body, group, served: Some(served) }),

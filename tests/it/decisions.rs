@@ -450,6 +450,96 @@ fn partial_answers_teach_only_the_questions_they_answer() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// 200 responses that are not usable Decisions answers to `mixed()`: each is relayed as it is and teaches nothing.
+fn malformed_bodies() -> Vec<(&'static str, Vec<u8>)> {
+    let full = oracle(&Seen { path: String::new(), body: request(json!("checkout error"), mixed()), headers: vec![] }).body;
+    let answers = |a: Value| serde_json::to_vec(&json!({"model": MODEL, "answers": a, "usage": {"input_tokens": 9}})).unwrap();
+    let refused = json!({"type": "refusal", "refusal": "The request was refused."});
+    let named = |n: Value| {
+        let mut r = refused.clone();
+        r["name"] = n;
+        r
+    };
+    vec![
+        ("truncated JSON", full[..full.len() / 2].to_vec()),
+        ("not JSON", b"<html>upstream maintenance</html>".to_vec()),
+        ("empty", vec![]),
+        ("null", b"null".to_vec()),
+        ("an array", b"[]".to_vec()),
+        ("no answers", br#"{"model":"gpt-6-luna","usage":{}}"#.to_vec()),
+        ("null answers", answers(Value::Null)),
+        ("answers as an object", answers(json!({"urgent": {"type": "noul", "noul": 0.95}, "#1": {"type": "choice", "choice": "true"}, "severity": "2"}))),
+        ("an error body with 200", br#"{"error":{"message":"internal","type":"server_error"}}"#.to_vec()),
+        ("all refused", answers(json!([named(json!("urgent")), named(Value::Null), named(json!("severity"))]))),
+        ("answers as strings", answers(json!(["yes", "true", "2"]))),
+        ("every answer of the wrong type", answers(json!([{"type": "choice", "name": "urgent", "choice": true}, {"type": "predicate", "name": null, "probability": 0.9}, {"type": "predicate", "name": "severity", "probability": 0.9}]))),
+        (
+            "wrong value types",
+            answers(json!([
+                {"type": "predicate", "name": "urgent", "probability": "0.95"},
+                {"type": "choice", "name": null, "choice": "yes"},
+                {"type": "score", "name": "severity", "score": "high"},
+            ])),
+        ),
+        (
+            "values out of range",
+            answers(json!([
+                {"type": "predicate", "name": "urgent", "probability": 1.7},
+                {"type": "choice", "name": null, "choice": true, "probabilities": [{"value": true, "probability": 2.0}, {"value": false, "probability": -1.0}]},
+                {"type": "score", "name": "severity", "score": 7.0},
+            ])),
+        ),
+        (
+            "a choice and a level the questions do not have",
+            answers(json!([
+                {"type": "predicate", "name": "urgent", "probability": null},
+                {"type": "choice", "name": null, "choice": "maybe", "probabilities": [{"value": true, "probability": 0.5}, {"value": false, "probability": 0.5}]},
+                {"type": "score", "name": "severity", "score": -2.0, "probabilities": [{"value": 5, "probability": 1.0}]},
+            ])),
+        ),
+    ]
+}
+
+#[test]
+fn malformed_answers_are_relayed_unchanged_and_teach_nothing() {
+    for (what, body) in malformed_bodies() {
+        let b = body.clone();
+        let up = Fake::start(move |_| reply(200, &[("content-type", "application/json")], b.clone()));
+        let srv = start(config(ServeMode::Shadow, &up)).unwrap();
+        let out = post(&srv, &request(json!("checkout error error error"), mixed()));
+        assert_eq!((out.status, out.h("x-understudy")), (200, Some("lead")), "{what}");
+        assert_eq!(out.body, body, "{what}: relayed byte for byte");
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        assert!(examples(&srv).iter().all(|&n| n == 0), "{what}: {:?}", learners(&srv));
+    }
+}
+
+#[test]
+fn audits_that_get_an_error_or_a_malformed_answer_teach_nothing() {
+    let (up, switch) = switched();
+    let mut c = config(ServeMode::Serve, &up);
+    c.audit_rate = 1.0;
+    let srv = start(c).unwrap();
+    teach(&srv, 220, 13, &mixed());
+    assert!(learners(&srv).iter().all(|(s, _)| s == "graduated"), "{:?}", learners(&srv));
+    let mut bad: Vec<(String, Reply)> = error_cases().into_iter().map(|(s, h, b)| (s.to_string(), reply(s, &h, b))).collect();
+    bad.extend(malformed_bodies().into_iter().map(|(w, b)| (w.to_string(), reply(200, &[("content-type", "application/json")], b))));
+    let mut r = Xoshiro::new(14);
+    let mut local = 0;
+    for (what, rep) in bad {
+        *switch.lock().unwrap() = Some(rep);
+        let before = examples(&srv);
+        let out = post(&srv, &request(json!(ticket(&mut r, true)), mixed()));
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        if out.h("x-understudy") == Some("local") {
+            local += 1;
+            assert_eq!(out.status, 200, "{what}");
+            assert_eq!(examples(&srv), before, "{what}: the audit teaches nothing");
+        }
+    }
+    assert!(local >= 15, "most requests are answered locally and audited: {local}");
+}
+
 /// A lead that reads the request, then sends a 200 whose body ends before its `Content-Length` and closes.
 fn cut_off_lead(seen: Arc<Mutex<usize>>) -> SocketAddr {
     use std::io::Write;
