@@ -7,6 +7,7 @@ rolling audit window keeps testing it, and a bad window demotes it.
 This page gives the exact rules. The same code runs for every [understudent design](understudents/README.md); a design
 supplies only features, a model, and a novelty vector. [SPEC.md](../SPEC.md) lists the constants in reference form.
 
+- [Guarantees](#guarantees)
 - [The pipeline](#pipeline)
 - [Examples and labels](#examples-and-labels)
 - [Cross-validation](#cross-validation)
@@ -18,6 +19,77 @@ supplies only features, a model, and a novelty vector. [SPEC.md](../SPEC.md) lis
 - [Audits and demotion](#audits-and-demotion)
 - [All the numbers](#constants)
 - [Worked numbers](#worked-examples)
+
+## Guarantees
+
+What each graduation policy controls, and what it does not. Both policies test agreement with the **lead**, never accuracy
+against a ground truth ([Agreement and accuracy](benchmarks.md#agreement-and-accuracy)).
+
+| | `pointwise` (default) | `--graduation sequential` |
+|---|---|---|
+| statement tested at each refit | for the chosen threshold, the 95% Wilson lower bound (z = 1.96) of out-of-fold agreement with the lead is at least the target (0.90) over at least 30 rows, and the minority bar (0.80 over at least 15 rows) holds; one-sided modes test their recall and miss-rate bounds instead | the same bars at `z_k`, which grows with the attempt count `k` and the number of candidates `m` |
+| repeated looks (one test per refit, for the life of the question) | **not controlled.** Each refit is a fresh 95% test, so a question slightly below the target gets many chances to pass by luck (simulation below, true agreement 0.965 against a 0.97 target, 30 refits: 1.9% with one threshold and one candidate) | **controlled.** `alpha_k = 0.05 × 6 / (π² k²)` sums to at most 0.05 over all attempts, and the counter never resets, so for a fixed threshold the chance that a below-target question ever passes a bar is at most 0.05 |
+| candidates in one attempt (`auto` candidates, `ladder` tiers) | **not controlled.** Any of the 4 default candidates may pass (8.2% with four candidates in the same simulation) | **controlled** by Bonferroni: each candidate is tested at `alpha_k / m` |
+| threshold scan within one attempt (50 confidence levels, the lowest passing one taken; the one-sided scans over observed probabilities) | **not controlled** (20.3% with the scan in the same simulation) | **not controlled.** The spending covers attempts and candidates, not the scan. `--abstain calibrated` (either policy) removes it: thresholds are chosen on one split and certified once on another |
+| the target is met on future traffic | no. The bound is over the out-of-fold rows of the current window (at most 2,000) and assumes future requests look like them; the scan also certifies rows that are not exactly the served ones (novel rows are forwarded, and the served model is refitted on all rows) | no, same |
+| accuracy against the ground truth | no. A lead that is right where the understudent disagrees turns every disagreement into a wrong answer | no, same |
+| after graduation | audits at `--audit-rate` (0.10) and demotion at z = 1.96, both policies alike. They act **only after wrong local answers have reached callers**: see the next table | same |
+
+### Wrong answers before demotion
+
+A graduated question that is in fact bad keeps answering until its audit window demotes it. The rule in the code
+(`understudent.rs`, `Serving::audit` and `failing`): each local answer is audited with probability 0.10; the window holds the
+last 100 audits and is judged only from 20; a symmetric question is demoted when the Wilson upper bound of agreement is
+below the target (0.90), a one-sided one when the Wilson lower bound of the miss rate is above 0.02.
+
+The arithmetic, for a single-question request stream (only local answers are audited) and an understudent whose local
+answers agree with the lead with probability `p`:
+
+- The first judgment needs 20 audits, which take `20 / 0.10 = 200` local answers on average. Those 200 answers carry
+  `200 × (1 − p)` wrong answers before demotion is possible at all: 60 at `p = 0.70`, 100 at `p = 0.50`.
+- At 20 audits, symmetric demotion needs at most 15 agreeing (Wilson upper of 15/20 = 0.888; 16/20 gives 0.919 and stays).
+  At 100 audits it needs at most 84 agreeing (0.899; 85/100 gives 0.907). One-sided demotion needs 2 misses of 20
+  (Wilson lower 0.028) or 5 of 100 (0.0215).
+- Audits are a 1-in-10 sample independent of the answers, so by Wald's identity the expected number of wrong local answers
+  is `(1 − p) × E[audits until demotion] / 0.10`. For `p = 0.70`: the first judgment demotes with probability 0.76
+  (at most 15 of 20 agree), later audits catch most of the rest, `E[audits] = 22.6`, so `0.30 × 22.6 / 0.10 = 68`.
+
+`cargo run --release --example demotion_sim` runs the real audit window on such streams (10,000 trials per row, capped at
+100,000 local answers, the window empty at graduation):
+
+| mode | true agreement with the lead | P(demoted) | mean audits until demotion | mean local answers until demotion | mean wrong local answers until demotion |
+|---|---:|---:|---:|---:|---:|
+| symmetric | 0.50 | 100.0% | 20.0 | 200 | 100 |
+| symmetric | 0.70 | 100.0% | 22.6 | 226 | 68 |
+| symmetric | 0.75 | 100.0% | 27.1 | 271 | 68 |
+| symmetric | 0.80 | 100.0% | 42.0 | 420 | 84 |
+| symmetric | 0.85 | 100.0% | 99.7 | 997 | 150 |
+| symmetric | 0.88 | 100.0% | 252.2 | 2,522 | 303 |
+| symmetric | 0.90 (at the target) | 100.0% | 684.6 | 6,846 | 685 |
+| symmetric | 0.95 | 3.9% | – | – | – |
+
+| mode | true miss rate (local "no" the lead calls "yes") | P(demoted) | mean audits | mean local answers | mean misses until demotion |
+|---|---:|---:|---:|---:|---:|
+| one-sided | 0.20 | 100.0% | 20.4 | 204 | 41 |
+| one-sided | 0.10 | 100.0% | 28.5 | 285 | 28 |
+| one-sided | 0.05 | 100.0% | 78.0 | 780 | 39 |
+| one-sided | 0.03 | 100.0% | 241.9 | 2,419 | 73 |
+
+A badly wrong learner costs about 70 to 100 wrong answers before demotion; one slightly below the target costs more, because
+it takes longer to tell apart (150 at 0.85, 300 at 0.88). The 0.90 and 0.95 rows are the other side: a sliding window of
+100 audits eventually demotes a question at the target by chance, and rarely one well above it. Demotion comes sooner
+when a request carries several questions and one of them forwards, since every eligible question in a forwarded request
+is audited. The audits needed do not depend on the audit rate, so at rate `r` the local and wrong answers scale by
+`0.10 / r` (half as many at 0.20), at the price of a lead call per audit. The window is not emptied by
+a refit that keeps the mode, so a question that re-graduates may start with audits already in it. In the 0.95 row the
+cap of 100,000 local answers is reached in most trials, so its means are not shown.
+
+### Default policy
+
+The default is `pointwise`. `sequential` would change which questions graduate, and when, on every existing route, so it
+is opt-in. For a new route where a wrong local answer is costly, use `--graduation sequential`, together with a higher
+`--target` where accuracy against the ground truth matters; [Recommendation](#recommendation) gives the coverage it costs
+on the committed streams.
 
 ## Pipeline
 
@@ -200,7 +272,7 @@ agreement.
 
 ### Recommendation
 
-Keep `pointwise` as the default and offer `sequential` as an opt-in. The reasons:
+`pointwise` is the default and `sequential` an opt-in, recommended for new routes where a wrong local answer is costly. The reasons:
 
 - The simulation shows what sequential buys: below-target questions never graduate (0.0% in every cell, against up
   to 20% pointwise with a threshold scan or several candidates). That is a real guarantee, and the right choice for a
@@ -209,7 +281,9 @@ Keep `pointwise` as the default and offer `sequential` as an opt-in. The reasons
   graduations), so the protection is rarely needed on these streams while the delay is: the bar grows with every refit, but a question's evidence
   grows slowly (the window is 2,000 rows and consecutive refits share most of them), so the spending is far more than
   independent looks would need.
-- Audits and demotion already catch a bad graduation within about 20 audits; sequential is a second layer, not the only one.
+- Audits and demotion catch a bad graduation after 20 to 100 audits (200 to 1,000 local answers, about 70 to 150 of them wrong)
+  for a learner at 50% to 85% agreement, and later for one slightly below the target ([Wrong answers before demotion](#wrong-answers-before-demotion));
+  sequential is a second layer that acts before any answer reaches a caller.
 
 Worth considering before flipping the default: spend alpha over *information* (the number of new examples since the last
 look, Lan-DeMets style) rather than over refit count, count only refits whose window has changed enough, and keep a

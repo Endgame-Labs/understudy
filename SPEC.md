@@ -154,7 +154,11 @@ Explained with diagrams and worked numbers in [docs/graduation.md](docs/graduati
   5th percentile of those examples' own NN similarities.
 - **Audits/demotion**: window of the last 100 audits (≥ 20). Symmetric demoted while Wilson upper bound of
   agreement < target; one-sided (either direction) while Wilson lower bound of miss rate > 0.02 (a miss is a local
-  "no" the lead calls "yes"; for `one_sided_yes`, a local "yes" the lead calls "no").
+  "no" the lead calls "yes"; for `one_sided_yes`, a local "yes" the lead calls "no"). Demotion acts only after wrong local
+  answers have reached callers: on a single-question stream only local answers are audited, so the first judgment comes
+  after `20 / audit_rate` = 200 local answers on average, and the expected wrong local answers before demotion are
+  `(1 − p) × E[audits until demotion] / audit_rate` for local agreement `p` (100 at p = 0.50, 68 at 0.70, 150 at 0.85;
+  `examples/demotion_sim.rs`, tables in docs/graduation.md, "Guarantees").
 - Wilson interval with z = 1.96 (two-sided 95%: `stats::wilson`, `wilson_z`).
 - **Graduation policy** (`--graduation pointwise|sequential`, replay, judge, train, serve; stored in the snapshot, an existing
   snapshot refuses another; default `pointwise`, byte-identical to everything above and in a snapshot). Every refit re-tests

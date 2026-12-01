@@ -28,6 +28,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
   results on payment_flip, politer_reply, and retry_exception helpful; they lose 16 to 31 correct answers of 600 against
   the lead, and the benchmark's own verdict is harmful. `docs/benchmarks.md` and `docs/understudents/auto.md` list as a
   limitation that `auto` does not avoid such designs, and what to do instead. (#35)
+- `docs/graduation.md` and the README state what each graduation policy controls and what it does not (repeated looks,
+  candidates, and the threshold scan within one attempt), that audits and demotion act only after wrong answers reach
+  callers, and the expected number of wrong local answers before a bad learner is demoted, from the audit rate, window,
+  and demotion rule. The claim that demotion catches a bad graduation within about 20 audits held only for a learner at
+  about 70% agreement or worse. `cargo run --release --example demotion_sim` reproduces the numbers. The default policy
+  stays `pointwise`. (#36)
 
 ## [0.1.0] - 2026-12-01
 

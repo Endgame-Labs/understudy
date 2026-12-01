@@ -158,7 +158,17 @@ Each question retains its 2,000 most recent lead answers. Every 100 examples, Un
 - The Wilson lower bound of agreement with the lead is at least 0.90 across at least 30 rows.
 - The minority class agrees at a Wilson lower bound of at least 0.80.
 
-One-sided variants allow a yes/no question to graduate on "no" only or "yes" only. After graduation, roughly 1 in 10 local answers is audited against the lead. A Wilson bound over the last 100 audits demotes the question if it has drifted. Input states outside the observed training distribution are forwarded as novel. Passing `--graduation sequential` (opt-in) allocates the error budget across refits so repeated evaluations do not graduate a below-target question by chance. See [docs/graduation.md](docs/graduation.md).
+One-sided variants allow a yes/no question to graduate on "no" only or "yes" only. After graduation, roughly 1 in 10 local answers is audited against the lead. A Wilson bound over the last 100 audits demotes the question if it has drifted. Input states outside the observed training distribution are forwarded as novel. Passing `--graduation sequential` (opt-in) allocates the error budget across refits so repeated evaluations do not graduate a below-target question by chance. See [docs/graduation.md](docs/graduation.md#guarantees).
+
+| | `pointwise` (default) | `--graduation sequential` |
+|---|---|---|
+| each refit's test (agreement with the lead, out of fold, 95% Wilson) | controlled | controlled, at a stricter z |
+| repeated looks across refits | not controlled | controlled (alpha spent over attempts, at most 0.05 in total) |
+| several candidates in one attempt (`auto`, `ladder`) | not controlled | controlled (Bonferroni) |
+| the 50-threshold scan within one attempt | not controlled | not controlled (`--abstain calibrated` removes it) |
+| accuracy against a ground truth | not tested | not tested |
+
+Both policies rely on audits and demotion after graduation, and those act only after wrong local answers have reached callers. With one local answer in ten audited and demotion judged from 20 audits, a bad learner answers about 200 times before it can be demoted. The expected number of wrong local answers before demotion is about 100 at 50% agreement with the lead, 68 at 70%, 84 at 80%, 150 at 85%, and 300 at 88% ([the arithmetic](docs/graduation.md#wrong-answers-before-demotion)). The default stays `pointwise`; `--graduation sequential` is recommended for new routes where a wrong local answer is costly.
 
 ## Benchmarks
 
