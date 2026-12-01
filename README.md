@@ -162,23 +162,25 @@ One-sided variants allow a yes/no question to graduate on "no" only or "yes" onl
 
 ## Benchmarks
 
-Every call answered locally avoids a paid lead call. Savings grow linearly with call volume while the understudent uses only CPU time. At the measured lead rate, 80% coverage (72% net of audits) saves about $45,000 per billion calls against about $2 of CPU time with a lightweight design (about $830 with an encoder design), and 5 to 70 times that amount at larger-model prices ([Cost at scale](docs/benchmarks.md#cost-at-scale)). Local inference also lowers latency (about 0.1 ms versus ~80 ms for the lead) and continues serving graduated questions when the lead is slow or unreachable.
+Every call answered locally avoids a paid lead call. Savings grow linearly with call volume while the understudent uses only CPU time. At the measured lead rate, 80% coverage (72% net of audits) saves about $45,000 per billion calls against about $2 of CPU time with a lightweight design (about $830 with an encoder design), and 5 to 70 times that amount at larger-model prices ([Cost at scale](docs/benchmarks.md#cost-at-scale)). Local inference also lowers latency (about 0.1 ms versus ~80 ms for the lead) and continues serving graduated questions when the lead is slow or unreachable. Coverage is not free of errors: the table below reports the accuracy each result cost or gained against calling the lead every time.
 
-The benchmark suite covers 11 synthetic question types (the datasets in [data/](data/README.md)) across both leads with all model designs competing (replay, cold start, target 0.90). Coverage is the share of calls answered locally. Agreement is accuracy against the lead on those calls.
+The benchmark suite covers 11 synthetic question types (the datasets in [data/](data/README.md)) across both leads with all model designs competing (replay, cold start, target 0.90). Coverage is the share of calls answered locally. Agreement is the share of those local answers that equal the lead's. Accuracy is against each item's ground-truth label over all 600 calls (local and forwarded), next to the lead's own accuracy on the same calls; the change in parentheses is the difference in correct answers out of 600. The rows are `auto`, the default design:
 
-| question type | Jev | Rune | best design (local latency) |
-|---|---:|---:|---|
-| pairwise preference | **80%** @ 94.2% | **80%** @ 94.2% | keywords (**~0.2 ms**) |
-| yes/no gate | **69%** @ 91.5% | **70%** @ 92.3% | deep (~65-90 ms) |
-| classify tool output | **58%** @ 97.7% | **64%** @ 97.9% | deep (~65-90 ms) |
-| yes/no gate (retry?) | **53%** @ 93.4% | **52%** @ 97.1% | auto / deep |
-| error detection | **25%** @ 98.0% | **39%** @ 97.4% | deep / `probe` |
-| passage relevance, triage score | 11-14% | 0-16% | deep, partial |
-| lookups, graded sentiment, needles in long text | 0% | 0% | **lead-only** |
+| question type | Jev: coverage @ agreement | Jev: accuracy vs lead-only | Rune: coverage @ agreement | Rune: accuracy vs lead-only | `auto` served (local latency) |
+|---|---:|---:|---:|---:|---|
+| pairwise preference | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | keywords (**~0.2 ms**) |
+| yes/no gate | **69%** @ 91.5% | 94.5% vs 99.7% (−31) | **70%** @ 92.3% | 94.7% vs 99.7% (−30) | deep (~65-90 ms) |
+| classify tool output | **55%** @ 98.5% | 95.5% vs 96.3% (−5) | **64%** @ 97.9% | 95.5% vs 95.8% (−2) | keywords, then deep |
+| yes/no gate (retry?) | **53%** @ 93.4% | 96.5% vs 100.0% (−21) | **51%** @ 94.8% | 97.3% vs 100.0% (−16) | probe, then deep |
+| error detection | **25%** @ 98.0% | 95.0% vs 94.5% (+3) | **39%** @ 97.4% | 92.7% vs 92.3% (+2) | deep / `probe` |
+| passage relevance, triage score | 11-14% | −2 to −3 | 0-16% | 0 to −3 | deep, partial |
+| lookups, graded sentiment, needles in long text | 0% | lead-only | 0% | lead-only | **lead-only** |
+
+High agreement does not mean no accuracy loss. Where the lead is close to the ground truth (the first, second, and fourth rows), every disagreement is a wrong answer, so a design that clears the 0.90 agreement target loses 2.7 to 5.2 points of accuracy at that coverage; the benchmark marks those three `auto` results harmful. A design picked on labeled data stays within 3 correct answers of the lead at lower coverage: `probe` at 78% on pairwise preference, a cheap design at 25-27% on the two yes/no gates. `auto` has no ground truth and does not avoid the harmful design, so evaluate a question on labeled data before serving it where accuracy matters, and pin the design or raise `--target` ([Agreement and accuracy](docs/benchmarks.md#agreement-and-accuracy), [Limitations](docs/benchmarks.md#limitations)).
 
 Lead latency is ~80-90 ms. The lightweight designs answer in about 0.1 ms and the deep encoder design in about 65-90 ms.
 
-See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/benchmarks.md#results](docs/benchmarks.md#results) for the full results table, per-design latency, per-design coverage, limitations, and caveats.
+See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/benchmarks.md#results](docs/benchmarks.md#results) for the full results table, per-design latency, per-design coverage and accuracy, limitations, and caveats.
 
 ## Documentation
 
@@ -206,7 +208,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/bench
 | [docs/install.md](docs/install.md) | install channels, checksum verification, container port and volume |
 | [docs/api.md](docs/api.md) | request and response schema, error passthrough, modes, flags, status endpoints, capture log, limits |
 | [docs/examples.md](docs/examples.md) | graduating a gate, lead-only fallback on broad questions, replay benchmarking, train ladder |
-| [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, metrics, cost at scale, per-question results, limitations |
+| [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, metrics, agreement versus ground-truth accuracy, cost at scale, per-question results, limitations |
 | [SPEC.md](SPEC.md) | wire types, statistical formulas, file formats, CLI flags, snapshot format |
 | [AGENTS.md](AGENTS.md) | repository conventions for coding agents |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and sending a pull request |

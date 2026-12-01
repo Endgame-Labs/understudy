@@ -23,6 +23,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - The README no longer lists OpenAI's Decisions API as a working lead (its adapter is planned), and `docs/api.md` no
   longer describes the removed pass-through of unknown paths: any path but `/v1/systemone`, `/healthz`, and `/status` is a
   404 and is never forwarded. (#20)
+- The README and `docs/benchmarks.md` report accuracy against the synthetic ground truth and the change against the lead
+  alone next to coverage and agreement, and say when agreement is a poor proxy. The README table had called the `auto`
+  results on payment_flip, politer_reply, and retry_exception helpful; they lose 16 to 31 correct answers of 600 against
+  the lead, and the benchmark's own verdict is harmful. `docs/benchmarks.md` and `docs/understudents/auto.md` list as a
+  limitation that `auto` does not avoid such designs, and what to do instead. (#35)
 
 ## [0.1.0] - 2026-12-01
 

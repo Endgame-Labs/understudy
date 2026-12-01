@@ -41,17 +41,54 @@ Reported per dataset and system in the **Usefulness** section of `runs/<run>/REP
 | **coverage** | share of requests answered locally |
 | **agreement** | on the answered share, how often the local answer equals the lead's |
 | **Wilson low** | the 95% Wilson lower bound of that agreement, with `n` = the answered count. The number to trust: a high agreement over a handful of answers has a low bound |
+| **accuracy** (`acc_system`) | over every request, local and forwarded, how often the answer the caller got equals the item's ground-truth label (`truth` in `items.jsonl`) |
+| **lead-only accuracy** (`acc_lead`) | the same, had every request gone to the lead |
+| **accuracy change** | the difference in correct answers out of 600 between the two: −28 means callers got 28 more wrong answers than from the lead alone, +3 means 3 fewer |
 | **latency p50 / p99** | the understudent's own time (`understudent_us`) on the items it answered, and separately on the items it forwarded (its overhead in front of the lead) |
 | **lead latency p50 / p99** | `latency_ms` of the lead's recorded answers |
 | **$ saved per 1M calls** | coverage × lead cost per call × 1,000,000 (savings scale linearly with volume; see [Cost at scale](#cost-at-scale)) |
 
 Where a verdict is needed, **takes over** means 2nd-half coverage of at least 50% with accuracy within 1 point of the lead, **harmful**
-means graduated with accuracy more than 2 points below the lead, and **correctly abstains** means never graduated.
+means graduated with accuracy more than 2 points below the lead, and **correctly abstains** means never graduated. The verdicts
+use accuracy against the ground truth, not agreement. `acc_lead`, `acc_system`, and `verdict` are in each system's `metrics` in
+`results.json` and in the "acc lead", "acc system", and "verdict" columns of `REPORT.md`.
 
 **Lead cost per call** is `(state bytes / 3.4 + 600)` input tokens × **$0.042 per million uncached input tokens**, output free,
 for both Jev and Rune (the rates live in one place, `report.LeadRates`; measured from the provider's billing for one and
 list price for the other). The estimate is averaged over the stream's states. A lead without a measured rate shows no
 dollars.
+
+### Agreement and accuracy
+
+Graduation, audits, and demotion measure agreement with the lead, because a deployment has no ground truth. Agreement is
+a good proxy for accuracy only under conditions that the benchmark sets do not always meet. The accuracy change is
+
+```
+accuracy − lead-only accuracy = coverage × (local accuracy − lead accuracy on the same items)
+```
+
+When the lead is right on every item answered locally, every disagreement is a wrong answer, and the change is
+`−coverage × (1 − agreement)`. A graduation target of 0.90 bounds agreement, not accuracy, so it admits up to about one local
+answer in ten disagreeing; at 80% coverage that is up to 8 points of accuracy. Two committed examples:
+
+| replay | coverage | agreement | disagreements | lead-only accuracy | accuracy | change |
+|---|---:|---:|---:|---:|---:|---:|
+| politer_reply, `keywords` (`auto`), both leads | 80.0% (480) | 94.2% | 28 | 99.8% (599) | 95.2% (571) | −28 |
+| payment_flip, `deep` (`auto`), Rune | 69.7% (418) | 92.3% | 32 | 99.7% (598) | 94.7% (568) | −30 |
+
+Agreement is a poor proxy for accuracy when:
+
+- **the lead is close to the ground truth** on the question (payment_flip, politer_reply, and retry_exception: 99.7% to
+  100%). Each disagreement is then an error: with `auto` on those three questions, 5.2% to 8.5% disagreement at 51% to 80%
+  coverage became a 2.7 to 5.2 point accuracy loss (16 to 31 items of 600).
+- **coverage is high.** The loss scales with coverage, so the design with the most coverage can also be the one with the
+  most extra errors (politer_reply: `keywords` at 80.0% coverage, −28; `probe` at 78.2%, 0 on Jev).
+- **the lead is wrong where the understudent is right.** On tool_failed the lead is 92.3% (Rune) to 94.5% (Jev) accurate,
+  some disagreements are corrections, and accuracy rises by 2 to 3 items. Agreement then understates accuracy.
+
+A stricter target narrows the gap: at `--target 0.97` (Rune, an earlier code revision) every graduated design stayed within
+9 items of lead-only accuracy
+([A stricter target](#a-stricter-target)).
 
 ## Cost at scale
 
@@ -111,22 +148,51 @@ clean latency, `runs/pf-*-data-jev` for the `auto` speed preference). Earlier re
 including warm starts) and `runs/v1-target97` (Rune, target 0.97). Runs are committed text-free.
 
 **Coverage** is the share of calls answered locally over the whole cold-start stream (learning included). **Agreement** is
-agreement with the lead on that answered share. The best design is the highest-coverage design whose realized agreement
-stayed at or above the target; `auto` races the others and serves one.
+agreement with the lead on that answered share. **Accuracy** is against the ground-truth labels over all 600 calls, local
+answers and forwarded lead answers together; **lead-only** is the lead's own accuracy on the same 600 items. The change in
+parentheses is the difference in correct answers out of 600 (−28: callers got 28 more wrong answers than from the lead
+alone). The verdict is the bench's ([Metrics](#metrics)).
 
-| question | type | n | Jev: coverage @ agreement | Rune: coverage @ agreement | best design | design latency (p50, CPU) | verdict |
-|---|---|---:|---:|---:|---|---|---|
-| politer_reply | pairwise preference | 600 | **80%** @ 94.2% | **80%** @ 94.2% | keywords | ~0.1-0.2 ms | helps |
-| payment_flip | yes/no gate | 600 | **69%** @ 91.5% | **70%** @ 92.3% | deep | ~65-90 ms | helps |
-| output_kind | classify tool output | 600 | **58%** @ 97.7% | **64%** @ 97.9% | deep | ~65-90 ms | helps |
-| retry_exception | conditional yes/no gate | 600 | **53%** @ 93.4% | **52%** @ 97.1% | auto, deep | see auto, ~65-90 ms | helps |
-| tool_failed | error detection (yes/no) | 600 | **25%** @ 98.0% | **39%** @ 97.4% | deep, `probe` | ~65-90 ms | helps |
-| passage_answers | relevance (yes/no) | 600 | **14%** @ 97.7% | **16%** @ 94.7% | deep | ~65-90 ms | partial |
-| incident_severity | triage (score) | 600 | **11%** @ 91.2% | 0% | deep | ~65-90 ms | partial |
-| capital_city | lookup (yes/no) | 600 | 0% | 0% | none | n/a | lead-only |
-| code_lookup | lookup (choice) | 600 | 0% | 0% | none | n/a | lead-only |
-| customer_frustration | sentiment (score) | 600 | 0% | 0% | none | n/a | lead-only |
-| secret_needle | needle detection | 600 | 0% | 0% | none | n/a | lead-only |
+The first table is `auto` with its default candidates (`keywords`, `lite`, `probe`, `deep`), the design an operator gets
+without choosing one:
+
+| question | type | Jev: coverage @ agreement | Jev: accuracy vs lead-only (change) | Rune: coverage @ agreement | Rune: accuracy vs lead-only (change) | `auto` served | verdict (Jev / Rune) |
+|---|---|---:|---:|---:|---:|---|---|
+| politer_reply | pairwise preference | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | **80%** @ 94.2% | 95.2% vs 99.8% (−28) | keywords | harmful / harmful |
+| payment_flip | yes/no gate | **69%** @ 91.5% | 94.5% vs 99.7% (−31) | **70%** @ 92.3% | 94.7% vs 99.7% (−30) | deep | harmful / harmful |
+| output_kind | classify tool output | **55%** @ 98.5% | 95.5% vs 96.3% (−5) | **64%** @ 97.9% | 95.5% vs 95.8% (−2) | keywords, then deep | takes over / takes over |
+| retry_exception | conditional yes/no gate | **53%** @ 93.4% | 96.5% vs 100.0% (−21) | **51%** @ 94.8% | 97.3% vs 100.0% (−16) | probe, then deep | harmful / harmful |
+| tool_failed | error detection (yes/no) | **25%** @ 98.0% | 95.0% vs 94.5% (+3) | **39%** @ 97.4% | 92.7% vs 92.3% (+2) | deep (Jev), probe (Rune) | takes over / takes over |
+| passage_answers | relevance (yes/no) | **14%** @ 97.7% | 93.5% vs 93.8% (−2) | **16%** @ 94.7% | 93.2% vs 93.7% (−3) | deep | partial / partial |
+| incident_severity | triage (score) | **11%** @ 91.2% | 67.7% vs 68.2% (−3) | 0% | 67.2% (0) | deep (Jev), none (Rune) | partial / correctly abstains |
+| capital_city | lookup (yes/no) | 0% | 98.3% (0) | 0% | 99.2% (0) | none | correctly abstains |
+| code_lookup | lookup (choice) | 0% | 100.0% (0) | 0% | 99.5% (0) | none | correctly abstains |
+| customer_frustration | sentiment (score) | 0% | 69.2% (0) | 0% | 65.5% (0) | none | correctly abstains |
+| secret_needle | needle detection | 0% | 99.7% (0) | 0% | 99.7% (0) | none | correctly abstains |
+
+`auto` is harmful on three of the seven questions where something graduated, with both leads: it serves the candidate
+with the most out-of-fold coverage at the agreement bar, and on payment_flip, politer_reply, and retry_exception that
+candidate's 5% to 9% disagreement with a near-perfect lead is lost accuracy ([Agreement and accuracy](#agreement-and-accuracy)).
+`auto` has no ground truth and does not avoid these designs ([Limitations](#limitations)).
+
+The second table is the design with the most coverage whose accuracy stayed within 1 point (6 items) of lead-only. It is
+chosen with the ground-truth labels, which a deployment does not have; it shows what a design picked on labeled data
+achieves, not what `auto` picks:
+
+| question | Jev: design, coverage @ agreement (change) | Rune: design, coverage @ agreement (change) | design latency (p50, CPU) |
+|---|---|---|---|
+| politer_reply | probe, **78%** @ 99.6% (0) | probe, **78%** @ 99.8% (−1) | tens of ms |
+| payment_flip | keywords, **26%** @ 99.4% (−1) | lite, **25%** @ 100.0% (0) | ~0.1-0.2 ms |
+| output_kind | deep, **58%** @ 97.7% (0) | deep (`auto`), **64%** @ 97.9% (−2) | ~65-90 ms |
+| retry_exception | keywords, **27%** @ 98.1% (−3) | keywords, **27%** @ 98.8% (−2) | ~0.1-0.2 ms |
+| tool_failed | deep (`auto`), **25%** @ 98.0% (+3) | probe (`auto`), **39%** @ 97.4% (+2) | tens of ms |
+| passage_answers | deep (`auto`), **14%** @ 97.7% (−2) | deep (`auto`), **16%** @ 94.7% (−3) | ~65-90 ms |
+| incident_severity | deep (`auto`), **11%** @ 91.2% (−3) | none | ~65-90 ms |
+| capital_city, code_lookup, customer_frustration, secret_needle | none (lead-only) | none (lead-only) | n/a |
+
+On the three questions where `auto` is harmful, the accuracy-preserving design keeps most of the coverage on politer_reply
+(78% against 80%), about half on retry_exception (27% against 51% to 53%), and over a third on payment_flip (25% to 26%
+against 69% to 70%).
 
 Lead-only questions are harmless: nothing graduated, so every call was forwarded. The mean time `auto` spent per call on the
 four lead-only sets, learning included, was 0.07 ms (capital_city), 0.26 ms (code_lookup), 0.50 ms (customer_frustration), and
@@ -170,6 +236,31 @@ Both leads agree within a few points on every question where something graduates
 same, and the questions that stay lead-only are the same ones (except incident_severity, where Rune's answers were noisier and
 nothing cleared the bar).
 
+### Accuracy change per design
+
+Correct answers against the ground truth, minus the lead's alone, out of 600 (– means the design never graduated; the four
+questions where nothing graduated are left out):
+
+| lead | dataset | keywords | lite | probe | deep | neighbors | shape | blend | memo | auto |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Jev | incident_severity | 0 | – | – | −3 | – | – | – | – | −3 |
+| Jev | output_kind | −6 | −7 | −10 | 0 | −2 | – | −8 | – | −5 |
+| Jev | passage_answers | – | – | – | −2 | – | – | – | – | −2 |
+| Jev | payment_flip | −1 | 0 | −27 | −31 | – | – | 0 | – | −31 |
+| Jev | politer_reply | −28 | −11 | 0 | −6 | −16 | −39 | −17 | – | −28 |
+| Jev | retry_exception | −3 | −4 | −21 | −9 | – | – | −4 | – | −21 |
+| Jev | tool_failed | +1 | – | +2 | +3 | – | – | – | – | +3 |
+| Rune | output_kind | +1 | −5 | −5 | −2 | −6 | – | +2 | – | −2 |
+| Rune | passage_answers | – | – | – | −3 | – | – | – | – | −3 |
+| Rune | payment_flip | −1 | 0 | −28 | −30 | – | – | 0 | – | −30 |
+| Rune | politer_reply | −28 | −12 | −1 | −8 | −16 | −34 | −17 | – | −28 |
+| Rune | retry_exception | −2 | −4 | −17 | −9 | – | – | −4 | – | −16 |
+| Rune | tool_failed | +3 | – | +2 | +2 | – | – | – | – | +2 |
+
+The largest losses are on the questions where the lead is 99.7% to 100% accurate (payment_flip, politer_reply, and
+retry_exception) and the design graduated with 89% to 95% agreement. The gains are on tool_failed, where the lead is the
+least accurate of the graduating yes/no questions.
+
 ### A stricter target
 
 With `--target 0.97` (`runs/v1-target97`, Rune, an earlier code revision), coverage drops where the margin was thin, and every
@@ -191,7 +282,9 @@ graduated design realized at least 95.4% agreement:
 
 The `ladder` column is the default tiers answering cheapest first. A stricter target costs coverage on the questions that
 barely cleared 0.90 (payment_flip and politer_reply for `keywords`, the whole of passage_answers) and little on the clean
-ones (tool_failed `keywords` is unchanged at 32%).
+ones (tool_failed `keywords` is unchanged at 32%). Against the ground truth (`acc_system` against `acc_lead` in the same
+run), every graduated design at 0.97 stayed within 9 items of 600 of lead-only accuracy (the worst is retry_exception `probe`,
+−9), and the `ladder` within 3 on every question, against losses of up to 31 items at 0.90.
 
 ### Latency
 
@@ -232,7 +325,7 @@ for about $2 of CPU with the cheap designs (about $830 with the encoder designs)
 
 | helps | does not help |
 |---|---|
-| **Narrow classification and judging with a visible signal**: pairwise preference (80% of calls at 94% agreement, in 0.2 ms), classifying tool output (58-64% at 98%), yes/no gates (25-70%) | **Broad single-question decisions over huge state spaces** stay lead-only: every state makes a new question, nothing ever graduates. They cost only the forwarding overhead |
+| **Narrow classification and judging with a visible signal**: classifying tool output (55-64% of calls at 98% agreement, within 5 items of lead-only accuracy), error detection (25-39%, slightly above lead-only accuracy), pairwise preference (78% with `probe` at lead-only accuracy; 80% with `keywords` in 0.2 ms, 4.7 points below it), yes/no gates (25-27% at lead-only accuracy with a cheap design; up to 70% at a 5-point loss) | **Broad single-question decisions over huge state spaces** stay lead-only: every state makes a new question, nothing ever graduates. They cost only the forwarding overhead |
 | Questions asked thousands of times about similar-looking states | **Decisions that compare two changing texts** (a fresh query against a fresh passage: search relevance, reranking): passage_answers reaches only 14-16%. These are lead-only for these small models |
 | Both leads alike: the results agree within a few points | **Skewed questions** (the lead gives one answer ~99% of the time): Understudy refuses to certify the rare answer, which is the one that matters |
 | | **Lookups, graded sentiment, and needles in long text** (capital_city, code_lookup, customer_frustration, secret_needle): nothing graduates, correctly |
@@ -246,6 +339,19 @@ for about $2 of CPU with the cheap designs (about $830 with the encoder designs)
 - **Two leads.** Only Jev and Rune were benchmarked as leads. Another lead's answers may be easier or harder to learn.
 - **Cold start.** Coverage includes the time spent learning, so it grows with stream length; a 600-item stream understates a
   long-running one (the second-half coverage in the run reports is typically 15 to 25 points higher).
+- **Agreement is not accuracy.** Graduation and demotion measure agreement with the lead. On questions where the lead is
+  close to the ground truth, a design that clears a 0.90 agreement target can lose 3 to 5 points of accuracy against calling
+  the lead every time ([Agreement and accuracy](#agreement-and-accuracy)). Only labeled data shows this; a deployment without
+  labels sees agreement alone.
+- **`auto` does not avoid designs the replay marks harmful.** It chooses by out-of-fold coverage at the agreement bar and
+  has no ground truth, so on payment_flip, politer_reply, and retry_exception it serves the harmful design with both leads
+  (−16 to −31 items of 600), where a design picked on labeled data keeps lead-only accuracy at lower coverage. Before serving
+  a question where accuracy matters, evaluate it on labeled data: put a labeled sample in the `data/` format (`items.jsonl`
+  with `truth`, kept out of git under `data-private/` if it is private), record the lead's answers with
+  `understudy-bench teach`, replay with `understudy-bench run --data-dir DIR`, and compare `acc_system` with `acc_lead` per
+  design. Then pin the design that keeps accuracy (`--understudent NAME`, or `auto --candidates` without the harmful one), or
+  raise `--target`. A production pilot recipe is planned in
+  [issue #24](https://github.com/Endgame-Labs/understudy/issues/24).
 - **Realized agreement can dip under the target.** A few designs graduated and then realized agreement just under 0.90 on the
   rest of the stream: Jev payment_flip `probe` 89.6%, and politer_reply `shape` 88.9% (2 demotions). A pointwise certificate
   re-tested at every refit is optimistic. Audits and demotion are the backstop, and `--graduation sequential` removes the effect

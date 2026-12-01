@@ -104,6 +104,20 @@ lead-only (or loaded from an old snapshot) sit out a refit until they are encode
   error compounding by serving one design, and it gives up cheaply on questions that cannot be learned.
 - Bad: the learning phase pays for every candidate, and it only ever serves one design, so a ladder's "easy ones by
   keywords, hard ones by deep" mix is not available.
+- Bad: it picks by coverage among candidates that clear the agreement bar, and it has no ground truth, so it does not avoid
+  a design that costs accuracy. In the committed replays (target 0.90) it served the design the benchmark marks harmful on
+  three questions with both leads: politer_reply `keywords` (80% coverage, 94.2% agreement, 28 more wrong answers of 600
+  than the lead alone, where `probe` had 78% coverage and none), payment_flip `deep` (30 to 31 more), and
+  retry_exception `probe` then `deep` (16 to 21 more). See
+  [Agreement and accuracy](../benchmarks.md#agreement-and-accuracy).
+
+### Harmful candidates
+
+`auto` does not exclude a candidate that loses accuracy against the ground truth. Where accuracy matters, evaluate the question on labeled data before serving it (the replay recipe is in
+[Limitations](../benchmarks.md#limitations); a production pilot recipe is planned in
+[issue #24](https://github.com/Endgame-Labs/understudy/issues/24)), then pin the design that keeps accuracy with
+`--understudent NAME`, drop the harmful one from `--candidates`, or raise `--target` (at 0.97 every graduated design in
+the committed replays stayed within 9 items of 600 of the lead's accuracy).
 
 ## Cost and latency
 

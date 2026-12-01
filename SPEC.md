@@ -907,5 +907,10 @@ follow the every-100 refit schedule).
   calls** = coverage x lead cost per call x 1,000,000 (JSON `saved_per_1m_calls_usd`; `saved_per_1k_calls_usd` is kept alongside it, = coverage x lead cost per call x 1000). The lead cost per call is (state bytes / 3.4 + 600) tokens x $0.042 per
   million uncached input tokens, output free, for both Jev and Rune (`report.LeadRates`, the one place the rates live;
   source: the provider's billing API, 2026-11-01, and list price), averaged over the stream's states; a lead without a
-  measured rate shows no dollars; for a ladder run,
+  measured rate shows no dollars. Each system's `metrics` (the "Results by category" table) also carry `acc_lead` and
+  `acc_system`, accuracy against the dataset's `truth` labels over every item for the lead alone and for the replayed answers
+  (local and forwarded), and `verdict`: `takes over` (2nd-half coverage ≥ 50% and `acc_system` within 1 point of
+  `acc_lead`), `harmful` (graduated and more than 2 points below), `correctly abstains` (never graduated), else `partial`.
+  Agreement, kappa, and minority recall are against the lead on the answered items; the verdict uses accuracy, not agreement
+  (docs/benchmarks.md, "Agreement and accuracy"). For a ladder run,
   `results.json` + `LADDER.md` (the learning-curve tables).
