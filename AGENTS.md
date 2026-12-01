@@ -23,7 +23,7 @@ Keep both test suites green.
 | path | contents |
 |---|---|
 | `src/` | the `understudy` binary and library: the serve proxy, leads, understudent designs, graduation, and snapshots |
-| `tests/` | Rust integration tests |
+| `tests/it/` | Rust integration tests: one crate (`main.rs`), one module per area; run one with `cargo test --release --test it serve::` |
 | `bench/` | `understudy-bench`, the Go harness that synthesizes datasets, replays lead answers, and writes reports |
 | `vendor/eg2cpu/` | the vendored EmbeddingGemma 2 CPU engine (MIT OR Apache-2.0), patched for per-token states |
 | `docs/` | how it works, graduation, designs, API, leads, benchmarks, security, and diagrams |

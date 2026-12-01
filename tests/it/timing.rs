@@ -1,5 +1,5 @@
 //! Refit cost at full scale (2,000 examples, hidden 512, three layers, ~400 tokens each) on the fake encoder.
-//! Ignored by default: `cargo test --release --test timing -- --ignored --nocapture`.
+//! Ignored by default: `cargo test --release --test it timing:: -- --ignored --nocapture`.
 
 use understudy::encoder::{Fake, Featurizer};
 use understudy::question::QType;

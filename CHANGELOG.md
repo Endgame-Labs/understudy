@@ -6,6 +6,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The integration tests are one crate, `tests/it/`, with a module per former file. One test binary is linked instead of
+  17, and a cold `cargo test --release` on 8 cores takes 205 s instead of 378 s. Run one area with
+  `cargo test --release --test it serve::`. (#26)
+
 ### Fixed
 
 - `race_forwarded_calls_add_no_latency_to_the_lead` no longer fails on loaded machines: its wall-clock bound is 10 ms, as

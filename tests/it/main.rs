@@ -1,0 +1,20 @@
+//! The integration tests, one crate (one binary to build and link): each module is one area. Run one area with
+//! `cargo test --release --test it serve::`.
+
+mod auto;
+mod chat;
+mod clef;
+mod designs;
+mod grouped;
+mod lazy_auto;
+mod merged;
+mod process;
+mod real_model;
+mod rules;
+mod sequential;
+mod serve;
+mod timing;
+mod train_cap;
+mod understudent;
+mod understudents;
+mod wave2;

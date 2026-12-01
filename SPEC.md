@@ -824,7 +824,7 @@ past `--race-max-inflight` carries `race_capped: true`.
 
 **Overhead** (shadow vs a direct call to a local fake upstream with a fixed 100 ms latency, 1000 calls per side, 8-option
 request): added p50 0.27 to 0.48 ms, p95 1.2 to 1.3 ms, p99 1.4 to 2.1 ms, no differing statuses or bytes
-(`UNDERSTUDY_OVERHEAD_N=1000 cargo test --release --test serve shadow_adds -- --nocapture`).
+(`UNDERSTUDY_OVERHEAD_N=1000 cargo test --release --test it serve::shadow_adds -- --nocapture`).
 
 **Clients.** A client that appends `/systemone` to its base URL takes `http://127.0.0.1:8787/v1`; one that takes a complete
 endpoint takes `http://127.0.0.1:8787/v1/systemone`; one that takes an origin takes `http://127.0.0.1:8787`. The
