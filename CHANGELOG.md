@@ -13,6 +13,8 @@ accurate the benchmark results are against the ground truth, not only against th
 
 ### Fixed
 
+- A local benchmark leaves the checkout clean: `understudy-bench` writes runs to `bench-runs/` (gitignored) by default,
+  not the tracked `runs/`. `--runs-dir DIR` chooses another directory; the committed runs use `--runs-dir runs`. (#30)
 - The declared minimum Rust version is 1.89, in `Cargo.toml`, the vendored encoder, and `CONTRIBUTING.md`. 1.88 never
   built: the encoder's AVX-512 intrinsics were stabilized in 1.89. (#14)
 - The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use

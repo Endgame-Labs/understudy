@@ -13,7 +13,7 @@ import (
 func TestWriteLadderRun(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "SPEC.md"), nil, 0o644)
-	dir := filepath.Join(root, "runs", "lad")
+	dir := ds.RunPath(root, "lad")
 	os.MkdirAll(filepath.Join(dir, "t_per"), 0o755)
 	ds.WriteJSON(filepath.Join(dir, "run.json"), runner.RunMeta{Run: "lad", Lead: "jev", Datasets: []string{"t_per"}, Modes: []string{"ladder"},
 		Ladder: []int{200, 1000}, Systems: []string{"understudent-deep"}})

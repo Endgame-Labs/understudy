@@ -28,7 +28,8 @@ Keep both test suites green.
 | `vendor/eg2cpu/` | the vendored EmbeddingGemma 2 CPU engine (MIT OR Apache-2.0), patched for per-token states |
 | `docs/` | how it works, graduation, designs, API, leads, benchmarks, security, and diagrams |
 | `data/` | synthetic benchmark datasets and recorded lead answers (see [data/README.md](data/README.md)) |
-| `runs/` | committed benchmark runs over `data/` |
+| `runs/` | committed benchmark runs over `data/` (written with `understudy-bench --runs-dir runs`) |
+| `bench-runs/` | gitignored: where `understudy-bench` writes runs by default |
 
 ## Docs
 

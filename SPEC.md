@@ -19,7 +19,8 @@ vendor/eg2cpu/        EmbeddingGemma 2 CPU engine, patched for per-token states 
 bench/                Go/Cobra harness `understudy-bench`: synth, teach, run, report
 bench/hunch_runner/   uv project: replays a stream through the external `hunch` baseline proxy (optional)
 data/<dataset>/       question.json, items.jsonl, lead.<lead>.jsonl, synth_raw.jsonl
-runs/<run>/<dataset>/ stream.jsonl, decisions.<system>.jsonl, timing.<system>.json
+runs/<run>/<dataset>/ committed runs: stream.jsonl, decisions.<system>.jsonl, timing.<system>.json
+bench-runs/           where understudy-bench writes runs by default (gitignored; --runs-dir runs for committed ones)
 ```
 
 ### Model lookup and fetch
@@ -904,7 +905,9 @@ follow the every-100 refit schedule).
     length more than the lead does).
 - `--systems` also takes `understudent:shape`, `understudent:blend`, `understudent:memo`, `understudent:net`, `understudent:checklist` (and `understudent:auto`, `understudent:ladder`;
   pass `--understudent-arg --candidates --understudent-arg keywords,lite,probe,deep,shape,blend,memo` for the extended race).
-- `understudy-bench report --run NAME`: metrics and `runs/<run>/REPORT.md` + `results.json`; both carry a **Usefulness**
+- `--runs-dir DIR` (every command): where runs are written and read, relative to the repository root; default `bench-runs`
+  (gitignored), and `runs` for the committed runs.
+- `understudy-bench report --run NAME`: metrics and `<runs-dir>/<run>/REPORT.md` + `results.json`; both carry a **Usefulness**
   section, per dataset x system: coverage; agreement with the lead on the answered share and its Wilson lower bound;
   the understudent's own latency p50/p99 (`understudent_us`) on the items it answered, and on the items it forwarded (its
   overhead in front of the lead); the lead's latency p50/p99 (`latency_ms` of the lead answers); and **$ saved per 1M

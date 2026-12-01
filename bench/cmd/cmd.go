@@ -49,6 +49,7 @@ func Root() *cobra.Command {
 	c := &cobra.Command{Use: "understudy-bench", Short: "Benchmark understudy and hunch as reflex layers in front of a decision-model lead",
 		SilenceUsage: true}
 	c.PersistentFlags().StringVar(&rootDir, "root", "", "understudy repository root (default: the directory above that holds SPEC.md)")
+	c.PersistentFlags().StringVar(&ds.RunsDir, "runs-dir", ds.RunsDir, "where runs are written and read, relative to the root unless absolute (bench-runs is gitignored; the committed runs use --runs-dir runs)")
 	c.AddCommand(synthCmd(), teachCmd(), runCmd(), reportCmd(), listCmd())
 	return c
 }
@@ -195,7 +196,7 @@ func runCmd() *cobra.Command {
 	var noText bool
 	var ladder, pools []string
 	cc := &cobra.Command{Use: "run", Short: "Build streams and run the replay systems",
-		Long: "Builds runs/<run>/<ds>/stream.jsonl from items and lead answers (no truth) and runs each system.\n" +
+		Long: "Builds <runs-dir>/<run>/<ds>/stream.jsonl from items and lead answers (no truth) and runs each system.\n" +
 			"--mode replay (default): cold start, each system replays the whole stream.\n" +
 			"--mode split: warm start, train on the first --train items' lead answers, then judge the rest.\n" +
 			"--mode both: both.\n" +
@@ -259,7 +260,7 @@ func runCmd() *cobra.Command {
 			return runner.Run(ctx, c)
 		}}
 	f := cc.Flags()
-	f.StringVar(&c.Run, "run", "", "run name (runs/<run>)")
+	f.StringVar(&c.Run, "run", "", "run name (<runs-dir>/<run>)")
 	cc.MarkFlagRequired("run")
 	f.StringSliceVar(&c.Systems, "systems", runner.DefaultSystems, "systems: understudent (= understudent:deep) or understudent:<deep|probe|keywords|lite|neighbors|shape|blend|memo|ladder|auto>, or hunch (optional external baseline, see bench/hunch_runner)")
 	f.StringSliceVar(&c.Datasets, "datasets", nil, "datasets (default: all in data/)")
@@ -280,7 +281,7 @@ func runCmd() *cobra.Command {
 
 func reportCmd() *cobra.Command {
 	var run, dataDir string
-	c := &cobra.Command{Use: "report", Short: "Compute metrics and write runs/<run>/results.json and REPORT.md",
+	c := &cobra.Command{Use: "report", Short: "Compute metrics and write <runs-dir>/<run>/results.json and REPORT.md",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := root()
 			if err != nil {
@@ -301,10 +302,10 @@ func reportCmd() *cobra.Command {
 				}
 			}
 			if len(res.Datasets) == 0 {
-				logf("wrote %s", filepath.Join(r, "runs", run, "LADDER.md"))
+				logf("wrote %s", ds.RunPath(r, run, "LADDER.md"))
 				return nil
 			}
-			logf("wrote %s", filepath.Join(r, "runs", run, "REPORT.md"))
+			logf("wrote %s", ds.RunPath(r, run, "REPORT.md"))
 			return nil
 		}}
 	c.Flags().StringVar(&run, "run", "", "run name")

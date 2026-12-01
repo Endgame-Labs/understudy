@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/endgame-labs/understudy/bench/internal/ds"
 )
 
 func TestNormalizeSystem(t *testing.T) {
@@ -107,7 +109,7 @@ func TestAFailedSystemFailsTheRun(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "understudent-deep") {
 		t.Fatalf("want a failure naming deep, got %v\n%s", err, strings.Join(logs, "\n"))
 	}
-	if _, serr := os.Stat(filepath.Join(root, "runs", "r", "tool_failed", "timing.understudent-keywords.json")); serr != nil {
+	if _, serr := os.Stat(ds.RunPath(root, "r", "tool_failed", "timing.understudent-keywords.json")); serr != nil {
 		t.Errorf("the other system still ran: %v", serr)
 	}
 }

@@ -143,7 +143,7 @@ type Results struct {
 
 // Build computes the results of a run.
 func Build(root, run, dataDir string) (*Results, error) {
-	runDir := filepath.Join(root, "runs", run)
+	runDir := ds.RunPath(root, run)
 	var meta runner.RunMeta
 	if err := ds.ReadJSON(filepath.Join(runDir, "run.json"), &meta); err != nil {
 		return nil, err
@@ -621,7 +621,7 @@ func Markdown(r *Results) string {
 // Write builds and writes results.json and REPORT.md.
 func Write(root, run, dataDir string) (*Results, error) {
 	var lm runner.RunMeta
-	if ds.ReadJSON(filepath.Join(root, "runs", run, "run.json"), &lm) == nil && len(lm.Ladder) > 0 {
+	if ds.ReadJSON(ds.RunPath(root, run, "run.json"), &lm) == nil && len(lm.Ladder) > 0 {
 		// a fixed-test learning-curve run has its own results (LADDER.md); there are no per-mode decisions to score
 		if dataDir != "" {
 			lm.DataDir = dataDir
@@ -636,7 +636,7 @@ func Write(root, run, dataDir string) (*Results, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, "runs", run)
+	dir := ds.RunPath(root, run)
 	if err := ds.WriteJSON(filepath.Join(dir, "results.json"), r); err != nil {
 		return nil, err
 	}

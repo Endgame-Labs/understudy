@@ -34,7 +34,8 @@ are what the understudent learns from.
 
 ## Metrics
 
-Reported per dataset and system in the **Usefulness** section of `runs/<run>/REPORT.md` and `results.json`.
+Reported per dataset and system in the **Usefulness** section of `<runs-dir>/<run>/REPORT.md` and `results.json` (`bench-runs/`
+by default; the committed runs in `runs/` are written with `--runs-dir runs`).
 
 | metric | definition |
 |---|---|

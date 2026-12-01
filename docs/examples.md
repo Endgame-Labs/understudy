@@ -143,7 +143,7 @@ flowchart LR
     T --> R["run: build the stream,<br/>replay cold start"]
     R --> D["decisions per system<br/>(who answered, label, microseconds)"]
     D --> RP["report: coverage, agreement,<br/>Wilson low, latency, dollars"]
-    RP --> OUT["runs/NAME/REPORT.md, results.json"]
+    RP --> OUT["bench-runs/NAME/REPORT.md, results.json"]
 ```
 
 ```bash
@@ -161,7 +161,7 @@ target/understudy-bench run --run try1 --lead rune \
   --systems understudent:keywords,understudent:shape,understudent:memo
 
 # 3. the report
-target/understudy-bench report --run try1                 # runs/try1/REPORT.md and results.json
+target/understudy-bench report --run try1                 # bench-runs/try1/REPORT.md and results.json
 ```
 
 The encoder designs (`lite`, `probe`, `deep`, `neighbors`, `net`, `blend`, and `auto`'s encoder candidates) need the
@@ -175,7 +175,8 @@ target/understudy-bench run --run try2 --lead rune \
 target/understudy-bench report --run try2
 ```
 
-`run` runs every system, then exits non-zero and names the systems that failed (an encoder design with no checkpoint, for
+Runs go to `bench-runs/` (gitignored), so a local benchmark leaves the checkout clean; `--runs-dir DIR` writes them
+elsewhere, and the committed runs in `runs/` are written with `--runs-dir runs`. `run` runs every system, then exits non-zero and names the systems that failed (an encoder design with no checkpoint, for
 example), so a script or CI job catches a partial benchmark.
 
 `--systems` accepts `understudent:<deep|probe|keywords|lite|neighbors|shape|blend|memo|ladder|auto>` (and `hunch`, an optional external
@@ -215,7 +216,7 @@ target/understudy-bench run --run ladder1 --lead jev \
   --train-pool my_test_set=my_training_pool \
   --train-ladder 200,1000,2000,5000 \
   --systems understudent:deep,understudent:probe,understudent:keywords,understudent:lite
-target/understudy-bench report --run ladder1 --data-dir mydata   # runs/ladder1/LADDER.md
+target/understudy-bench report --run ladder1 --data-dir mydata   # bench-runs/ladder1/LADDER.md
 ```
 
 Each rung runs `understudy train --max-examples N` on the first N lead-labeled items of the pool and then

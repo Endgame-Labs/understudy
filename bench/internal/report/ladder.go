@@ -110,7 +110,7 @@ func lengthShortcutMarkdown(d runner.LadderResult) string {
 
 // BuildLadder collects every dataset's ladder.json of a ladder run.
 func BuildLadder(root, run string, meta runner.RunMeta) (*LadderResults, error) {
-	runDir := filepath.Join(root, "runs", run)
+	runDir := ds.RunPath(root, run)
 	r := &LadderResults{Run: run, Lead: meta.Lead, Ladder: meta.Ladder, Generated: time.Now().UTC().Format(time.RFC3339)}
 	for _, name := range meta.Datasets {
 		l, err := runner.LadderJSON(runDir, name)
@@ -128,7 +128,7 @@ func writeLadder(root, run, dataDir string, meta runner.RunMeta) (*LadderResults
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, "runs", run)
+	dir := ds.RunPath(root, run)
 	if err := ds.WriteJSON(filepath.Join(dir, "results.json"), r); err != nil {
 		return nil, err
 	}

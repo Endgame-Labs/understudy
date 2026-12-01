@@ -160,7 +160,7 @@ func TestLadderTrainsOnPrefixAndScoresFixedTest(t *testing.T) {
 	if err := Run(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
-	l, err := LadderJSON(filepath.Join(root, "runs", "lad"), "t_per")
+	l, err := LadderJSON(ds.RunPath(root, "lad"), "t_per")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestLadderTrainsOnPrefixAndScoresFixedTest(t *testing.T) {
 		}
 	}
 	// text-free: no stream/train/operate/snapshot left, no state text anywhere
-	out := filepath.Join(root, "runs", "lad", "t_per")
+	out := ds.RunPath(root, "lad", "t_per")
 	for _, gone := range []string{"stream.jsonl", "train.jsonl", "operate.jsonl", "snapshot.understudent-deep-n4"} {
 		if _, err := os.Stat(filepath.Join(out, gone)); err == nil {
 			t.Errorf("%s left behind", gone)
@@ -275,7 +275,7 @@ func rewritePool(t *testing.T, root string, f func(i int, it *ds.Item)) {
 
 func ladderRung(t *testing.T, root, name string) Rung {
 	t.Helper()
-	l, err := LadderJSON(filepath.Join(root, "runs", "lad"), "t_per")
+	l, err := LadderJSON(ds.RunPath(root, "lad"), "t_per")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestLadderExcludesNearDuplicatesWithoutRenumbering(t *testing.T) {
 	if err := Run(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
-	l, _ := LadderJSON(filepath.Join(root, "runs", "lad"), "t_per")
+	l, _ := LadderJSON(ds.RunPath(root, "lad"), "t_per")
 	if fmt.Sprint(l.PoolExcluded) != "[t_big_per-0001]" || l.PoolRawReady != 16 || l.PoolReady != 12 || l.PoolExcludedItems != 4 {
 		t.Fatalf("%+v", l)
 	}

@@ -206,7 +206,7 @@ func BuildStream(dataDir, outDir, lead string, train int) (int, error) {
 
 // Run executes the configured run.
 func Run(ctx context.Context, c Config) error {
-	runDir := filepath.Join(c.Root, "runs", c.Run)
+	runDir := ds.RunPath(c.Root, c.Run)
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return err
 	}
@@ -276,7 +276,7 @@ func union(a, b []string) []string {
 
 func (c Config) dataset(ctx context.Context, name string) (err error) {
 	dataDir := DataPath(c.Root, c.DataDir, name)
-	outDir := filepath.Join(c.Root, "runs", c.Run, name)
+	outDir := ds.RunPath(c.Root, c.Run, name)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}

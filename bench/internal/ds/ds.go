@@ -498,3 +498,17 @@ func DatasetDirs(dataDir string) ([]string, error) {
 	sort.Strings(out)
 	return out, nil
 }
+
+// RunsDir is the directory runs are written to and read from, relative to the repository root unless absolute. The
+// default, bench-runs, is gitignored, so a local run leaves the checkout clean; the committed runs are written with
+// `--runs-dir runs`.
+var RunsDir = "bench-runs"
+
+// RunPath is a path under the runs directory: RunPath(root, run, dataset, file...).
+func RunPath(root string, parts ...string) string {
+	base := RunsDir
+	if !filepath.IsAbs(base) {
+		base = filepath.Join(root, base)
+	}
+	return filepath.Join(append([]string{base}, parts...)...)
+}

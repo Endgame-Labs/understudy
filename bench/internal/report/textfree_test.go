@@ -19,7 +19,7 @@ func TestReportFromTextFreeRun(t *testing.T) {
 	qraw, _ := ds.Marshal(ds.OMap{{Key: "type", Value: "noul"}, {Key: "instructions", Value: "i"}, {Key: "criteria", Value: ds.OMap{{Key: "true", Value: "t"}, {Key: "false", Value: "f"}}}})
 	q := ds.QuestionFile{Name: "d", Category: "real_test", Type: "noul", Options: []string{"false", "true"}, Question: qraw}
 	data := filepath.Join(root, "data-private", "d")
-	run := filepath.Join(root, "runs", "r")
+	run := ds.RunPath(root, "r")
 	var items []ds.Item
 	var recs []ds.LeadRecord
 	type idRow struct {

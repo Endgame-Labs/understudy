@@ -321,7 +321,7 @@ func (c Config) ladderDataset(ctx context.Context, name string) (err error) {
 	testDir := DataPath(c.Root, c.DataDir, name)
 	poolName := c.poolFor(name)
 	poolDir := DataPath(c.Root, c.DataDir, poolName)
-	outDir := filepath.Join(c.Root, "runs", c.Run, name)
+	outDir := ds.RunPath(c.Root, c.Run, name)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
