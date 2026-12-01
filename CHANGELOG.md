@@ -8,6 +8,9 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Fixed
 
+- `docs/security.md` and the README say that `serve` writes the capture log and snapshots by default, show
+  `--no-capture --no-snapshots` for an in-memory trial, and list what a snapshot keeps per design: a state hash and
+  features, and the state text only for `rules`. The page said both files were opt-in. (#12)
 - The README no longer lists OpenAI's Decisions API as a working lead (its adapter is planned), and `docs/api.md` no
   longer describes the removed pass-through of unknown paths: any path but `/v1/systemone`, `/healthz`, and `/status` is a
   404 and is never forwarded. (#20)

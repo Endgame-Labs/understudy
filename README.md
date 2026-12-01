@@ -92,7 +92,7 @@ graduates, a question that cannot be learned stays on the lead.
    understudy serve --lead-url <your lead's /v1/systemone URL>
    ```
 
-   It forwards every request to the lead until a question graduates, then answers that question itself; add `--mode shadow` to watch without answering.
+   It forwards every request to the lead until a question graduates, then answers that question itself; add `--mode shadow` to watch without answering. By default it writes a capture log (`understudy-capture.jsonl`) and snapshots (`understudy-snapshots/`) in the working directory; add `--no-capture --no-snapshots` to keep everything in memory. See [security](docs/security.md#what-it-writes-to-disk) for what they hold.
 
 3. **Point your app at it**
 
