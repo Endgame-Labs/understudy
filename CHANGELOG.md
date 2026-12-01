@@ -6,6 +6,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-01
+
+Contributor experience: a faster test loop, CI that checks the declared minimum Rust version, macOS, and the documented
+commands, benchmarks that leave the checkout clean, and fixes for two flaky tests, one of which was a real bug.
+
 ### Added
 
 - CI checks the build at the declared minimum Rust version (`cargo check --locked --all-targets`), runs the Rust tests on
@@ -159,7 +164,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.2
 [0.1.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.1
 [0.1.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0
 [0.1.0-preview.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.2
