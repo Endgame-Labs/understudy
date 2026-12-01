@@ -92,6 +92,8 @@ pub struct LearnerView {
     pub state: &'static str,
     pub examples: usize,
     pub qtype: String,
+    /// `auto` with `--eval-labels`: the question's labeled-evaluation report (null otherwise).
+    pub labels: serde_json::Value,
 }
 
 /// A namespace's metrics: its questions' series, and its learners as of the worker's last job, refit, or upgrade.
@@ -356,7 +358,7 @@ mod tests {
     #[test]
     fn a_new_demotion_is_counted_once() {
         let m = NsMetrics::default();
-        let v = |s: &'static str| vec![LearnerView { spec_hash: "h".into(), state: s, examples: 1, qtype: "noul".into() }];
+        let v = |s: &'static str| vec![LearnerView { spec_hash: "h".into(), state: s, examples: 1, qtype: "noul".into(), labels: serde_json::Value::Null }];
         assert_eq!(m.set_view(v("demoted"), 8), 0, "first sight is not a transition");
         assert_eq!(m.set_view(v("graduated"), 8), 0);
         assert_eq!(m.set_view(v("demoted"), 8), 1);

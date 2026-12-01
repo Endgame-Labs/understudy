@@ -89,7 +89,8 @@ Agreement is a poor proxy for accuracy when:
 
 A stricter target narrows the gap: at `--target 0.97` (Rune, an earlier code revision) every graduated design stayed within
 9 items of lead-only accuracy
-([A stricter target](#a-stricter-target)).
+([A stricter target](#a-stricter-target)). A labeled evaluation set lets `auto` veto the designs that lose accuracy where
+labels exist ([A labeled evaluation set](#a-labeled-evaluation-set)).
 
 ## Cost at scale
 
@@ -174,7 +175,9 @@ without choosing one:
 `auto` is harmful on three of the seven questions where something graduated, with both leads: it serves the candidate
 with the most out-of-fold coverage at the agreement bar, and on payment_flip, politer_reply, and retry_exception that
 candidate's 5% to 9% disagreement with a near-perfect lead is lost accuracy ([Agreement and accuracy](#agreement-and-accuracy)).
-`auto` has no ground truth and does not avoid these designs ([Limitations](#limitations)).
+Without labels `auto` has no ground truth and does not avoid these designs ([Limitations](#limitations)); with the first
+100 items labeled (`--eval-labels`) it loses 27 items over the six harmful runs instead of 154, at lower coverage on
+payment_flip ([A labeled evaluation set](#a-labeled-evaluation-set)).
 
 The second table is the design with the most coverage whose accuracy stayed within 1 point (6 items) of lead-only. It is
 chosen with the ground-truth labels, which a deployment does not have; it shows what a design picked on labeled data
@@ -287,6 +290,63 @@ ones (tool_failed `keywords` is unchanged at 32%). Against the ground truth (`ac
 run), every graduated design at 0.97 stayed within 9 items of 600 of lead-only accuracy (the worst is retry_exception `probe`,
 −9), and the `ladder` within 3 on every question, against losses of up to 31 items at 0.90.
 
+### A labeled evaluation set
+
+`auto --eval-labels FILE` vetoes a candidate whose out-of-fold accuracy on the labeled examples of its window is below the
+lead's by more than `--eval-margin` (default 0.01), once it has `--eval-min-rows` (default 50) of them
+([auto](understudents/auto.md#labeled-evaluation-set)). The replays below use the committed sets and recorded lead answers,
+`auto` with the default candidates, and label files built from part of each set's ground truth (scratch runs, not committed):
+
+- **first 100:** the first 100 items of the stream, as a pilot that labels its early traffic.
+- **random 15%:** 90 items drawn at random from the whole stream (seed 53).
+
+Coverage, and in parentheses the change in correct answers out of 600 against lead-only (`acc_system` against `acc_lead`).
+"No labels" reproduces the committed `auto` runs (`runs/narrow-v1-jev`, `runs/narrow-v1-rune`) decision for decision:
+
+| question | lead | lead accuracy | no labels | first 100, margin 0.01 (default) | first 100, margin 0.02 | random 15%, margin 0.01 | serving with first 100, margin 0.01 |
+|---|---|---:|---:|---:|---:|---:|---|
+| politer_reply | Jev | 99.8% | 80.0% (−28) | 78.2% (0) | 78.2% (0) | 80.0% (−28) | probe from item 100 |
+| politer_reply | Rune | 99.8% | 80.0% (−28) | 78.2% (−1) | 78.2% (−1) | 80.0% (−28) | probe from item 100 |
+| payment_flip | Jev | 99.7% | 68.8% (−31) | 33.0% (−7) | 65.2% (−33) | 68.8% (−31) | none, lite from 300, deep from 442 |
+| payment_flip | Rune | 99.7% | 69.7% (−30) | 24.8% (0) | 64.8% (−32) | 69.7% (−30) | none, lite from 300 |
+| retry_exception | Jev | 100.0% | 53.2% (−21) | 50.8% (−9) | 50.8% (−9) | 53.2% (−21) | deep from 200 |
+| retry_exception | Rune | 100.0% | 51.3% (−16) | 49.0% (−10) | 51.3% (−16) | 51.3% (−16) | deep from 200, probe from 496 |
+| output_kind | Jev | 96.3% | 55.2% (−5) | 55.2% (−5) | 55.2% (−5) | 55.2% (−5) | keywords, deep from 285 |
+| output_kind | Rune | 95.8% | 63.7% (−2) | 54.0% (−4) | 63.7% (−2) | 63.7% (−2) | lite, keywords from 318, deep from 562 |
+| tool_failed | Jev | 94.5% | 25.3% (+3) | 25.3% (+3) | 25.3% (+3) | 21.8% (+2) | deep from 400 |
+| tool_failed | Rune | 92.3% | 39.2% (+2) | 39.2% (+2) | 39.2% (+2) | 39.2% (+2) | probe from 300 |
+| passage_answers | Jev | 93.8% | 14.5% (−2) | 11.0% (−2) | 11.0% (−2) | 0.0% (0) | deep from 400, none from 563 |
+| passage_answers | Rune | 93.7% | 15.7% (−3) | 0.0% (0) | 15.7% (−3) | 14.2% (−4) | none |
+| incident_severity | Jev | 68.2% | 11.3% (−3) | 11.3% (−3) | 11.3% (−3) | 6.0% (−3) | deep from 400 |
+| incident_severity | Rune | 67.2% | 0.0% (0) | 0.0% (0) | 0.0% (0) | 0.0% (0) | none |
+
+With the first 100 items labeled and the default margin, the three questions where `auto` is harmful lose 27 correct answers
+in total over the six runs instead of 154: politer_reply keeps its coverage (78.2% against 80.0%) at lead accuracy,
+retry_exception loses 9 to 10 items instead of 16 to 21 at 2 to 3 points less coverage, and payment_flip loses 0 to 7 items
+instead of 30 to 31 at a third of the coverage or less (25% to 33% against 69% to 70%): the encoder designs are vetoed,
+nothing serves until `lite` graduates at item 300, and with Jev `deep` passes the veto again at item 442 and loses 7 items. On the four other questions the change is −9 items in total against −10: output_kind with
+Rune loses 2 more items at 9.7 points less coverage (its `deep` was vetoed at item 100 on 2 net losses, then served again
+from item 562), and passage_answers loses coverage (Jev 14.5% to 11.0%, Rune all of it) at equal or better accuracy (−2 to
+−2, −3 to 0).
+
+The veto works only where the labels are in the window when the serving candidate is chosen:
+
+- **Random 15% changes nothing on the harmful questions.** At the first refit (item 100) the window holds about 15 labeled
+  examples, under the 50 a veto needs, and the harmful candidate starts serving. A serving candidate keeps 70% to 80% of
+  the traffic local, so the next refit, which needs 100 new lead answers, comes 300 or more items later, or not at all in a
+  600-item stream. The vetoes it does make come late, on passage_answers, tool_failed, and incident_severity, and change 0
+  to 2 items each.
+- **The estimate is optimistic.** On the first 100 items the harmful serving candidates lose 2 to 3 labeled rows out of fold
+  (−2 to −3 points), and then lose about 4 to 6 points on the items they serve (payment_flip `deep`: −3 points out of fold,
+  −6.2 points on the next 500 items). At margin 0.02 a loss of exactly 2 rows is not vetoed, which keeps payment_flip's
+  `probe` and Rune's retry_exception `probe`; on payment_flip the veto of `deep` then serves `probe`, which is as harmful
+  (−32 to −33 items against −30 to −31). The default margin of 0.01 is one point under the production pilot's 2-point
+  rollback threshold for this reason. It was chosen on these replays, so it is fitted to them.
+- **A confidence bound vetoes less.** Requiring the upper end of a one-sided interval on the change (z = 1) to be below the
+  margin needs 3 net losses in 100 rows at margin 0.01 and 4 at 0.02. At margin 0.02 it vetoed none of the serving
+  harmful candidates (every result equal to "no labels"). `--eval-labels` uses the point estimate: a false veto costs
+  coverage, and the lead answers in its place.
+
 ### Latency
 
 Idle machine, no encode cache, Jev answers (`runs/latencyd-jev`, ranges over politer_reply and output_kind):
@@ -344,9 +404,12 @@ for about $2 of CPU with the cheap designs (about $830 with the encoder designs)
   close to the ground truth, a design that clears a 0.90 agreement target can lose 3 to 5 points of accuracy against calling
   the lead every time ([Agreement and accuracy](#agreement-and-accuracy)). Only labeled data shows this; a deployment without
   labels sees agreement alone.
-- **`auto` does not avoid designs the replay marks harmful.** It chooses by out-of-fold coverage at the agreement bar and
-  has no ground truth, so on payment_flip, politer_reply, and retry_exception it serves the harmful design with both leads
-  (−16 to −31 items of 600), where a design picked on labeled data keeps lead-only accuracy at lower coverage. Before serving
+- **Without labels, `auto` does not avoid designs the replay marks harmful.** It chooses by out-of-fold coverage at the
+  agreement bar and has no ground truth, so on payment_flip, politer_reply, and retry_exception it serves the harmful design
+  with both leads (−16 to −31 items of 600), where a design picked on labeled data keeps lead-only accuracy at lower
+  coverage. `--eval-labels` reduces the loss only when enough labeled examples (50 by default) are in the window at the
+  refit that chooses the serving design: labels for the first 100 items cut it from 154 to 27 items over the six runs,
+  labels for a random 15% of the items changed nothing ([A labeled evaluation set](#a-labeled-evaluation-set)). Before serving
   a question where accuracy matters, evaluate it on labeled data: put a labeled sample in the `data/` format (`items.jsonl`
   with `truth`, kept out of git under `data-private/` if it is private), record the lead's answers with
   `understudy-bench teach`, replay with `understudy-bench run --data-dir DIR`, and compare `acc_system` with `acc_lead` per

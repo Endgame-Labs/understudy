@@ -13,6 +13,7 @@ pub mod decisions;
 pub mod diskcache;
 pub mod checklist;
 pub mod encoder;
+pub mod evalset;
 pub mod shape;
 pub mod linear;
 pub mod memo;

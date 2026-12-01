@@ -1949,6 +1949,9 @@ fn status_json(sh: &Arc<Shared>) -> Value {
                     v.iter()
                         .map(|u| {
                             let mut j = json!({"spec_hash": u.spec_hash, "state": u.state, "examples": u.examples, "type": u.qtype});
+                            if !u.labels.is_null() {
+                                j["labels"] = u.labels.clone();
+                            }
                             if let Some(pol) = policy.as_ref() {
                                 j["policy"] = json!(pol.verdict(&ns.core.model, &u.spec_hash).name());
                             }
@@ -2205,7 +2208,7 @@ fn qtype_name(q: &Question) -> String {
 /// the learners that entered the demoted state since the last refresh. Called with the namespace held, after each job,
 /// refit, and upgrade.
 fn refresh_view(sh: &Shared, core: &NsCore, p: &Proxy) {
-    let view = p.understudents.iter().map(|u| crate::metrics::LearnerView { spec_hash: u.key.clone(), state: u.state(), examples: u.examples.len(), qtype: qtype_name(&u.question) }).collect();
+    let view = p.understudents.iter().map(|u| crate::metrics::LearnerView { spec_hash: u.key.clone(), state: u.state(), examples: u.examples.len(), qtype: qtype_name(&u.question), labels: u.labels.clone() }).collect();
     let demoted = core.metrics.set_view(view, sh.cfg.max_learners);
     sh.stats.demotions.fetch_add(demoted, Relaxed);
 }

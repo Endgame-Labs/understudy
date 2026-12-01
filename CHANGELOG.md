@@ -28,6 +28,17 @@ The release steps are in [RELEASING.md](RELEASING.md).
   question (spec hash) its requests by who answered, background audits by result, demotions, learner state, examples, and
   latency, in the Prometheus text format. It needs the listener key like `GET /status`, never takes a namespace's learner
   lock, and its per-question series are bounded by `--max-namespaces` and `--max-learners`. (#50)
+- `--eval-labels FILE` (with `--eval-margin`, default 0.01, and `--eval-min-rows`, default 50) gives `auto` a labeled
+  evaluation set in the production pilot's label format. At each refit a graduated candidate whose out-of-fold accuracy on
+  the labeled examples of its window is below the lead's by more than the margin is vetoed and cannot serve; the race
+  record, `understudy status`, the replay summary, and `serve`'s `/status` report the labeled rows, each candidate's
+  accuracy against the lead's, and the vetoes, and say when no labels were supplied. Without the flag nothing changes. In
+  replays of the synthetic sets with labels for the first 100 items, the three questions where `auto` is harmful
+  (payment_flip, politer_reply, and retry_exception) lost 27 correct answers over six runs instead of 154 (politer_reply
+  0 to 1 of 600 instead of 28 at 78.2% coverage instead of 80.0%; payment_flip 0 to 7 instead of 30 to 31 at 25% to 33%
+  coverage instead of 69% to 70%; retry_exception 9 to 10 instead of 16 to 21), and the other four graduating questions
+  lost 9 instead of 10, with less coverage on output_kind (Rune) and passage_answers. Labels for a random 15% of the items
+  changed nothing on the harmful questions: too few were in the window when the serving design was chosen. (#53)
 
 ### Changed
 

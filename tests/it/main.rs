@@ -8,6 +8,7 @@ mod clef;
 mod demo;
 mod decisions;
 mod designs;
+mod eval_labels;
 mod grouped;
 mod lazy_auto;
 mod merged;

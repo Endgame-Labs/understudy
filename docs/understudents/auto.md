@@ -10,7 +10,8 @@ cheap design can learn and marks them lead-only.
 flowchart TD
     EX["shared example window"] --> FIT["fit every candidate with the same folds<br/>(default keywords, lite, probe, deep)"]
     FIT --> GRAD["standard graduation test on each candidate's OOF predictions"]
-    GRAD --> ANY{"any candidate graduated?"}
+    GRAD --> VETO["--eval-labels: veto a graduated candidate less accurate<br/>than the lead on its labeled rows"]
+    VETO --> ANY{"any candidate graduated and not vetoed?"}
     ANY -- "yes" --> BEST["highest cv_coverage"]
     BEST --> TIE["candidates within one standard error are tied:<br/>lower cost class wins, then list order<br/>(--prefer-fast EPS: within EPS of the best coverage,<br/>cheapest by modelled cost wins)"]
     TIE --> SERVE["serve ONE candidate"]
@@ -37,6 +38,7 @@ flowchart TD
 - **`--prefer-fast`:** see [below](#prefer-fast).
 - **Rules in the race:** the evaluation rows for `rules` are its held-out rows, so the tie band uses the smallest evaluation
   set among the graduated candidates.
+- **Labeled evaluation set:** `--eval-labels FILE` (off by default); see [below](#labeled-evaluation-set).
 - **Only the server answers and is audited.** Switching serving candidate (including to none) clears the audit windows
   involved. Each refit records the race (per candidate: `cv_agreement`, `cv_coverage`, `mode`, `why_not`, `cost_us`) in
   the snapshot, in `understudy status`, and in the replay summary (`candidates`, `serving`, `serving_history`, `lead_only`).
@@ -86,6 +88,60 @@ coverage, agreement 96.9% against 98.0%, Wilson low 92.4 against 94.4, both over
 agreement bars are met either way. The cold-start replay takes a refit cadence of 100 examples, so most of a run is spent
 learning and a switch comes late.
 
+## Labeled evaluation set
+
+`--eval-labels FILE` gives `auto` independent labels, in the production pilot's label format
+([Joining labels to the capture log](../production-pilot.md#joining-labels-to-the-capture-log)), one JSON line per labeled
+state and question:
+
+```json
+{"state_sha": "d7a9dad6642eaeeb", "question": "urgent", "truth": "true"}
+```
+
+`question` is the question's name or its spec hash. `serve` knows a question only by its spec hash (the `spec_hash` in
+`/status` and the capture log), so label files for `serve` use the spec hash. The file is read at startup and never saved.
+
+At each refit, every graduated candidate is scored on the labeled examples in the training window. The score uses only
+out-of-sample predictions: out-of-fold predictions at the mode and threshold the candidate graduated with, the certify part
+for `--abstain calibrated`, and for `rules` the rows its LLM never saw. On those `m` rows the question would serve the
+candidate's answer where it answers and the lead's answer elsewhere; that accuracy is compared with the lead's accuracy on
+the same rows.
+
+```mermaid
+flowchart LR
+    W["labeled rows in the window (m)"] --> S["served answer: the candidate's where it answers,<br/>else the lead's"]
+    S --> D["change = (right where the lead is wrong − wrong where the lead is right) / m"]
+    D --> Q{"m at least --eval-min-rows<br/>and change below −margin?"}
+    Q -- "yes" --> V["vetoed: cannot serve"]
+    Q -- "no" --> K["races as usual"]
+```
+
+- **Margin:** `--eval-margin` (default 0.01, 1 point of accuracy on the labeled rows). The out-of-fold estimate on the
+  window's labeled rows understated the loss realized afterwards by 2 to 3 points in the benchmark replays, so the default
+  is one point under the production pilot's 2-point rollback threshold.
+- **Minimum rows:** `--eval-min-rows` (default 50). Below it nothing is vetoed and the race is the unlabeled one. At 50 rows
+  one net loss is 2 points.
+- **Point estimate:** the veto compares the measured change with the margin, without a confidence bound. A false veto
+  costs coverage only (another candidate or the lead answers), while a missed veto costs accuracy; a bound that requires
+  confidence of harm (z = 1, at a 2-point margin) vetoed none of the serving harmful candidates on 100 labeled rows of the
+  benchmark sets
+  ([A labeled evaluation set](../benchmarks.md#a-labeled-evaluation-set)).
+- **All vetoed:** nothing serves, every request is forwarded, and the question keeps learning and refitting every 100 lead
+  answers. A veto is not a lead-only verdict.
+- **Reporting:** each race entry of a graduated candidate gains `labels` (`rows`, `answered`, `accuracy`, `lead_accuracy`,
+  `change`, the rows each side got right alone, `vetoed`, and `why`). The question's `labels`, in `understudy status`, the
+  replay summary, and the `/status` learners of `serve`, holds the file, margin, minimum rows, usable labels, labeled
+  examples in the window, and vetoed candidates; without a file it is `{"supplied": false, "note": ...}`.
+- **Snapshots:** the per-candidate scores are part of the fit reports a snapshot keeps; the labels and the veto are not
+  saved. A restart without `--eval-labels` ignores the saved scores and races without a veto from its next refit.
+
+A veto takes effect at a refit, so labels help only when they are in the window when the serving candidate is chosen. In
+the benchmark replays, labels for the first 100 items cut the loss on the three harmful questions from 154 to 27 correct
+answers over six runs (politer_reply serves `probe` at lead accuracy; payment_flip keeps a quarter to a third of the
+traffic local instead of 70%), while labels for a random 15% of the items changed nothing on them: at item 100 the window
+held about 15 labels, and the harmful candidate, once serving, kept most traffic local, so the next refit came late or
+never.
+
 ## Lead-only verdict
 
 After `--give-up-after` examples (default 600) with **no** candidate graduated and **none within 0.05** of `--target` in
@@ -107,8 +163,8 @@ lead-only (or loaded from an old snapshot) sit out a refit until they are encode
   error compounding by serving one design, and it gives up cheaply on questions that cannot be learned.
 - Bad: the learning phase pays for every candidate, and it only ever serves one design, so a ladder's "easy ones by
   keywords, hard ones by deep" mix is not available.
-- Bad: it picks by coverage among candidates that clear the agreement bar, and it has no ground truth, so it does not avoid
-  a design that costs accuracy. In the committed replays (target 0.90) it served the design the benchmark marks harmful on
+- Bad: it picks by coverage among candidates that clear the agreement bar, and without `--eval-labels` it has no ground
+  truth, so it does not avoid a design that costs accuracy. In the committed replays (target 0.90) it served the design the benchmark marks harmful on
   three questions with both leads: politer_reply `keywords` (80% coverage, 94.2% agreement, 28 more wrong answers of 600
   than the lead alone, where `probe` had 78% coverage and none), payment_flip `deep` (30 to 31 more), and
   retry_exception `probe` then `deep` (16 to 21 more). See
@@ -116,7 +172,9 @@ lead-only (or loaded from an old snapshot) sit out a refit until they are encode
 
 ### Harmful candidates
 
-`auto` does not exclude a candidate that loses accuracy against the ground truth. Where accuracy matters, evaluate the question on labeled data before serving it (the replay recipe is in
+Without `--eval-labels`, `auto` does not exclude a candidate that loses accuracy against the ground truth. With it, `auto`
+vetoes such a candidate once enough labeled examples are in its window ([Labeled evaluation set](#labeled-evaluation-set)).
+Where accuracy matters, evaluate the question on labeled data before serving it (the replay recipe is in
 [Limitations](../benchmarks.md#limitations); the recipe for live traffic is the [production pilot](../production-pilot.md)), then pin the design that keeps accuracy with
 `--understudent NAME`, drop the harmful one from `--candidates`, or raise `--target` (at 0.97 every graduated design in
 the committed replays stayed within 9 items of 600 of the lead's accuracy).
@@ -129,7 +187,7 @@ beyond forwarding (about 0.3 ms).
 ## Snapshot contents
 
 One fit per candidate (`fits/<key>.<candidate>.safetensors`), the race record, `serving_idx`, the lead-only reason, and the
-raw states kept while lead-only.
+raw states kept while lead-only. Labels from `--eval-labels` are not saved.
 
 ## Worked example (illustrative numbers)
 

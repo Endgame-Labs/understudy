@@ -45,6 +45,10 @@ Nothing in `data/` comes from a third-party corpus.
 `understudy-bench synth` needs an API key for the generator's endpoint. Regenerating produces different items and
 invalidates the committed `lead.*.jsonl` files and runs, which are tied to these exact items by `state_sha`.
 
+The `state_sha` in `lead.*.jsonl` is the first 16 hex characters of the SHA-256 of the state's JSON as written in
+`items.jsonl`. It is not Understudy's state hash, which a label file for `--eval-labels` needs: compute that one from the
+state with the `state_sha` function in [the production pilot](../docs/production-pilot.md#joining-labels-to-the-capture-log).
+
 ## Lead answers
 
 Every `lead.*.jsonl` answers only the synthetic items in this directory; no answer was recorded for any other data.

@@ -8,13 +8,14 @@
 //! features are computed only when a request reaches it (`Proxy::ensure`).
 
 use crate::diskcache::DiskCache;
+use crate::evalset::{self, EvalSet};
 use crate::encoder::{Encoder, Encoding, Featurizer, Part, Resume, Tokens, state_hash, state_text, text_hash};
 use crate::memo::MemoKey;
 use crate::question::Question;
 use crate::rng::Mt19937;
 use crate::rules::{self, RuleInput, RuleRow, RulesClient, RulesCtx, RulesSettings, RulesState};
 use crate::stats::argmax;
-use crate::understudent::{Fit, FitSettings, Graduation, Mode, Pred, Row, Serving, UnderstudentKind, fit_understudent, readout_label};
+use crate::understudent::{Fit, FitSettings, Graduation, Mode, Oos, Pred, Row, Serving, UnderstudentKind, fit_understudent, oos_of, readout_label};
 use crate::lead::Lead;
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -285,12 +286,16 @@ pub struct Understudent {
     pub rules: RulesState,
     /// `--graduation sequential`: graduation attempts so far (refits that ran the test), across demotions. 0 otherwise.
     pub attempts: usize,
+    /// `auto`: the labeled evaluation set's summary for this question (`evalset`): whether labels were supplied, and
+    /// after a refit the labeled rows in the window and the vetoed candidates. Null for other understudents; not saved.
+    pub labels: Value,
 }
 
 impl Understudent {
     pub fn new(name: &str, question: Question, kind: UnderstudentKind, tiers: Vec<Tier>) -> Self {
         Understudent { name: name.into(), key: question.key(), question, kind, tiers, since_refit: 0, since_cheap: 0, examples: vec![],
-                  rules: RulesState::default(), serving_idx: None, lead_only: None, race: Value::Null, raw: HashMap::new(), attempts: 0 }
+                  rules: RulesState::default(), serving_idx: None, lead_only: None, race: Value::Null, raw: HashMap::new(), attempts: 0,
+                  labels: if kind == UnderstudentKind::Auto { evalset::no_labels() } else { Value::Null } }
     }
 
     pub fn is_ladder(&self) -> bool {
@@ -420,7 +425,7 @@ impl Understudent {
             "mode": lead.mode().map(Mode::name), "threshold": lead.fit.thr,
             "readout": if self.is_auto() && self.serving_idx.is_none() { None } else { self.label(li) },
             "understudent": self.kind.name(),
-            "serving": self.serving_name(), "lead_only": self.lead_only, "race": self.race,
+            "serving": self.serving_name(), "lead_only": self.lead_only, "race": self.race, "labels": self.labels,
             "tiers": self.is_tiered().then(|| self.tiers.iter().enumerate().map(|(i, t)| json!({
                 "tier": t.kind.name(), "state": tier_state(&t.serving),
                 "mode": t.serving.mode().map(Mode::name), "threshold": t.serving.fit.thr, "readout": self.label(i),
@@ -527,6 +532,11 @@ struct Held {
     resumes: Vec<Option<Resume>>,
 }
 
+/// Whether an auto candidate's last fit was vetoed on the labeled evaluation set.
+fn vetoed(t: &Tier) -> bool {
+    t.serving.fit.report.get("labels").and_then(|l| l.get("vetoed")).and_then(Value::as_bool) == Some(true)
+}
+
 /// A refit's inputs, copied from the proxy (`Proxy::refit_prepare`) so its fits can be computed without the proxy.
 pub struct RefitJob {
     si: usize,
@@ -549,6 +559,8 @@ pub struct RefitJob {
     /// The question's tiers (all of them, not only those refitted).
     n_tiers: usize,
     seq: u64,
+    /// `auto` with `--eval-labels`: the question's labels (state hash -> class) and the veto's margin and minimum rows.
+    eval: Option<(Arc<HashMap<String, usize>>, f64, usize)>,
 }
 
 /// One tier to refit: its featurizer, the training rows that hold its features, and what a `rules` refit starts from.
@@ -610,13 +622,30 @@ impl RefitJob {
                     let f = &self.fit;
                     let ctx = RulesCtx { client: self.rules_client.as_deref(), settings: &self.rules_settings, question: &self.question, target: f.target,
                                          minority: f.minority, min_examples: f.min_examples, seed: f.seed, z: grad_z };
-                    let (fit, state) = rules::fit_rules(&ctx, &rr, t.prev_rules.as_ref(), t.failing, &self.rules_state, self.seq);
+                    let (mut fit, state) = rules::fit_rules(&ctx, &rr, t.prev_rules.as_ref(), t.failing, &self.rules_state, self.seq);
                     rules_state = Some(state);
+                    if let (Some(m), Some(set), Some((labels, margin, min_rows))) = (fit.mode, fit.rules.as_ref(), &self.eval) {
+                        // a rule set's answers are out of sample on the rows its LLM never saw
+                        let held = rules::held_out(&rr, set);
+                        let oos: Vec<Oos> = rr
+                            .iter()
+                            .zip(&held)
+                            .map(|(r, &h)| if h { oos_of(m, fit.thr, None, set.proba(r.input, k).as_deref()) } else { Oos::Unseen })
+                            .collect();
+                        let rows = rr.iter().zip(oos).map(|(r, o)| (r.hash, r.y, o));
+                        fit.report["labels"] = evalset::score(rows, labels, *margin, *min_rows);
+                    }
                     return (t.i, fit);
                 }
                 let rows: Vec<Row> = t.rows.iter().map(|&j| { let e = &self.examples[j]; Row { enc: &e.enc, y: e.label, w: e.weight(), group: e.group } }).collect();
                 let s = FitSettings { understudent: t.kind, attempt: self.attempt, ..self.fit.clone() };
-                (t.i, fit_understudent(&t.fz, qtype, k, &rows, &s))
+                let mut fit = fit_understudent(&t.fz, qtype, k, &rows, &s);
+                let oos = std::mem::take(&mut fit.oos);
+                if let (true, Some((labels, margin, min_rows))) = (fit.mode.is_some() && oos.len() == t.rows.len(), &self.eval) {
+                    let rows = t.rows.iter().zip(oos).map(|(&j, o)| (self.examples[j].state.as_str(), self.examples[j].label, o));
+                    fit.report["labels"] = evalset::score(rows, labels, *margin, *min_rows);
+                }
+                (t.i, fit)
             })
             .collect();
         let mut report = fits.last().map_or(Value::Null, |(_, f)| f.report.clone());
@@ -624,6 +653,9 @@ impl RefitJob {
             let m: Map<String, Value> = fits.iter().zip(&self.tiers).map(|((_, f), t)| (t.kind.name().to_string(), f.report.clone())).collect();
             report["tiers"] = Value::Object(m);
             report["refit"] = json!(if self.cheap_only { "cheap" } else { "all" });
+        }
+        if let Some((labels, _, _)) = &self.eval {
+            report["labels_in_window"] = json!(self.examples.iter().filter(|e| labels.contains_key(&e.state)).count());
         }
         if self.sequential && self.tests {
             report["graduation"] = json!({"policy": "sequential", "attempt": self.attempt, "z": grad_z, "candidates": self.n_tiers.max(1)});
@@ -663,6 +695,9 @@ pub struct Proxy {
     pub defer_refits: bool,
     /// The refits queued under `defer_refits`: (understudent, cheap tiers only).
     due: Vec<(usize, bool)>,
+    /// `--eval-labels`: the labeled evaluation set `auto` vetoes candidates with. Not saved in snapshots (the file is read
+    /// at every start); None by default, and then nothing changes.
+    pub eval: Option<Arc<EvalSet>>,
 }
 
 impl Proxy {
@@ -681,7 +716,27 @@ impl Proxy {
             .iter()
             .any(|(k, _)| *k == UnderstudentKind::Rules)
             .then(|| Arc::new(RulesClient::new(Box::new(rules::ChatLlm::new(&settings.rules.url).with_key(rules_key(&settings.rules.key_env))))));
-        Proxy { settings, fz, encoder, lead, understudents: vec![], rng, seq: 0, cache: EncCache { cap: 4096, ..Default::default() }, tier_cost: vec![None; tier_fz.len()], tier_fz, rules, disk: None, frozen: false, no_audit: false, defer_refits: false, due: vec![] }
+        Proxy { settings, fz, encoder, lead, understudents: vec![], rng, seq: 0, cache: EncCache { cap: 4096, ..Default::default() }, tier_cost: vec![None; tier_fz.len()], tier_fz, rules, disk: None, frozen: false, no_audit: false, defer_refits: false, due: vec![], eval: None }
+    }
+
+    /// Use (or, with None, stop using) a labeled evaluation set: `auto` questions veto, from their next refit on,
+    /// candidates less accurate than the lead on its labels (`evalset`).
+    pub fn set_eval(&mut self, e: Option<EvalSet>) {
+        self.eval = e.map(Arc::new);
+        for i in 0..self.understudents.len() {
+            self.reset_labels(i);
+        }
+    }
+
+    /// An auto question's `labels` status before a refit scores it.
+    fn reset_labels(&mut self, si: usize) {
+        let st = &mut self.understudents[si];
+        if st.is_auto() {
+            st.labels = match &self.eval {
+                Some(e) => e.status(&st.name, &st.key, &st.question),
+                None => evalset::no_labels(),
+            };
+        }
     }
 
     /// Serve and fill encodings from the on-disk cache in `dir` (see `diskcache`).
@@ -745,6 +800,7 @@ impl Proxy {
         }
         let tiers = self.new_tiers();
         self.understudents.push(Understudent::new(name, q.clone(), self.settings.fit.understudent, tiers));
+        self.reset_labels(self.understudents.len() - 1);
         self.understudents.len() - 1
     }
 
@@ -1164,6 +1220,7 @@ impl Proxy {
             tiered: st.is_tiered(),
             n_tiers: st.tiers.len(),
             seq: self.seq,
+            eval: self.eval.as_ref().filter(|_| st.is_auto()).map(|e| (Arc::new(e.for_question(&st.name, &st.key, &st.question).0), e.margin, e.min_rows)),
         }
     }
 
@@ -1238,6 +1295,9 @@ impl Proxy {
     fn finish_race(&mut self, si: usize, n: usize, report: &mut Value) {
         let nt = self.tier_fz.len();
         let costs: Vec<Option<f64>> = (0..nt).map(|i| self.candidate_cost(si, i)).collect();
+        // without an evaluation set nothing is vetoed (a fit report loaded from a snapshot may still carry labels)
+        let has_eval = self.eval.is_some();
+        let vetoed = |t: &Tier| has_eval && vetoed(t);
         let st = &self.understudents[si];
         let race: Vec<Value> = st
             .tiers
@@ -1245,8 +1305,12 @@ impl Proxy {
             .enumerate()
             .map(|(i, t)| {
                 let r = &t.serving.fit.report;
-                json!({"understudent": t.kind.name(), "cv_agreement": r.get("cv_agreement"), "cv_coverage": r.get("cv_coverage"),
-                       "mode": t.serving.mode().map(Mode::name), "why_not": r.get("why_not"), "cost_us": costs[i]})
+                let mut c = json!({"understudent": t.kind.name(), "cv_agreement": r.get("cv_agreement"), "cv_coverage": r.get("cv_coverage"),
+                                   "mode": t.serving.mode().map(Mode::name), "why_not": r.get("why_not"), "cost_us": costs[i]});
+                if self.eval.is_some() {
+                    c["labels"] = r.get("labels").cloned().unwrap_or(Value::Null);
+                }
+                c
             })
             .collect();
         let cands: Vec<Cand> = st
@@ -1254,7 +1318,8 @@ impl Proxy {
             .iter()
             .zip(&costs)
             .map(|(t, &cost_us)| Cand {
-                graduated: t.serving.mode().is_some(),
+                // a candidate vetoed on the labeled evaluation set cannot serve
+                graduated: t.serving.mode().is_some() && !vetoed(t),
                 coverage: t.serving.fit.report.get("cv_coverage").and_then(Value::as_f64).unwrap_or(0.0),
                 cost_us,
             })
@@ -1265,7 +1330,7 @@ impl Proxy {
         let n_eval = st
             .tiers
             .iter()
-            .filter(|t| t.kind == UnderstudentKind::Rules && t.serving.mode().is_some())
+            .filter(|t| t.kind == UnderstudentKind::Rules && t.serving.mode().is_some() && !vetoed(t))
             .filter_map(|t| t.serving.fit.report.get("heldout_n").and_then(Value::as_u64))
             .fold(n, |a, h| a.min(h as usize));
         let pick = match self.settings.prefer_fast {
@@ -1285,7 +1350,16 @@ impl Proxy {
             _ => None,
         };
         let keep_raw = self.awaiting_encoder(si);
+        let labels = self.eval.as_ref().map(|e| {
+            let mut l = e.status(&st.name, &st.key, &st.question);
+            l["in_window"] = report.as_object_mut().and_then(|r| r.remove("labels_in_window")).unwrap_or(json!(0));
+            l["vetoed"] = json!(st.tiers.iter().filter(|t| t.serving.mode().is_some() && vetoed(t)).map(|t| t.kind.name()).collect::<Vec<_>>());
+            l
+        });
         let st = &mut self.understudents[si];
+        if let Some(l) = labels {
+            st.labels = l;
+        }
         st.switch_serving(pick);
         if verdict.is_none() && !keep_raw {
             st.raw.clear();
@@ -1295,6 +1369,9 @@ impl Proxy {
         report["race"] = json!(race);
         report["serving"] = json!(st.serving_name());
         report["lead_only"] = json!(st.lead_only);
+        if self.eval.is_some() {
+            report["labels"] = st.labels.clone();
+        }
     }
 
     /// An auto candidate's cost in microseconds per item: the given `Settings::cost_us`, else its measured encode time

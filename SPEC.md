@@ -420,6 +420,35 @@ refit's timings (`refits[].secs`, `fit_secs`; a ladder also `refits[].tiers.<tie
     refits only after every 1,000 new examples (one refit of every candidate, which can lift the verdict).
   - Examples for which some candidate lacks features (made while lead-only, or loaded from an old snapshot) sit
     out a refit until they are encoded.
+  - **Labeled evaluation set (`--eval-labels FILE`, `src/evalset.rs`; auto only; default off, and with it off nothing
+    above changes).** FILE is JSONL `{"state_sha", "question", "truth"}`, the production pilot's label format: `state_sha`
+    is the example's state hash (`text_hash(state_text(state))`), `question` the question's name or its spec hash (`serve`
+    names its questions by spec hash only, so its label files use the spec hash), `truth` an option label as
+    `parse_answer` reads one (`"true"`/`"false"`, the option name, or its index). A state labeled twice for one question
+    with different truths is an error; a truth that names no class of the question is counted (`unusable`) and ignored.
+    The file is read at every start and never saved. At each refit, every graduated candidate is scored on the labeled
+    rows of its training window with its **out-of-sample** verdicts (`Fit::oos`): out-of-fold predictions at the mode and
+    threshold it graduated with (an abstention, `memo` and `checklist` NaN rows, is a forward), the certify part for
+    `--abstain calibrated`, and the rows its LLM never saw (`rules::held_out`) for `rules`. Other rows are `unseen`
+    and left out. On the `m` scored rows the served answer is the candidate's where it answers and the lead's (the
+    example's training label) elsewhere; `b` counts rows where that answer is right and the lead's wrong, `c` the reverse.
+    The change is `d = (b − c) / m`, the difference of the two accuracies. The candidate is **vetoed** when
+    `m ≥ --eval-min-rows` (default 50) and `d < −--eval-margin` (default 0.01: one point under the production pilot's
+    2.0-point rollback threshold, because on the benchmark replays this out-of-fold estimate understated the loss realized
+    afterwards by 2 to 3 points). The rule is the point estimate, not a confidence bound: a false veto costs coverage only, and a bound
+    requiring confidence of harm (`d + z · sqrt(((b + c) / m − d²) / m) < −margin`, z = 1) needs 3 net losses in 100
+    labeled rows at a 1-point margin, and on the benchmark sets the harmful serving candidates lose 2 to 3 of them out of fold
+    ([benchmarks](docs/benchmarks.md#a-labeled-evaluation-set)). A vetoed candidate counts as not graduated in the serving choice (and in the tie
+    band's `rules` evaluation size); when every graduated candidate is vetoed nothing serves and the question keeps
+    learning (a veto is not a lead-only verdict). Below `--eval-min-rows` nothing is vetoed: the race is the unlabeled one.
+    The race record adds `labels` per candidate (graduated ones only; null otherwise): `rows`, `unseen`, `answered`,
+    `accuracy`, `lead_accuracy`, `change`, `local_right_lead_wrong`, `local_wrong_lead_right`, `vetoed`, and `why`. The
+    question's `labels` (in `understudy status`, the replay summary's `final`, the refit report, and `serve`'s
+    `/status` learners) is `{"supplied": false, "note"}` without a file, else `supplied`, `source`, `margin`, `min_rows`,
+    `labeled_states` (usable labels for the question), `unusable`, and after a refit `in_window` (training
+    examples with a label) and `vetoed` (candidate names). The per-candidate `labels` sit in the fit reports, which the
+    snapshot keeps; a start without `--eval-labels` ignores them. Flags: `--eval-labels FILE`, `--eval-margin FRACTION`
+    (0 to 1), `--eval-min-rows N` (both need `--eval-labels`), on `replay`, `judge`, `train`, and `serve`.
 
 ### The `shape`, `blend`, and `memo` understudents as ladder tiers and `auto` candidates
 
@@ -622,7 +651,7 @@ fields share cancels; swapping the fields negates it exactly); the whole vector 
 Production has one mode: understudy sits in front of the lead and decides per request whether to answer or delegate;
 it learns from every forward and keeps auditing after graduation. Its state is a **snapshot** directory.
 
-- `understudy judge --snapshot DIR [--understudent deep|probe|keywords|lite|neighbors|rules|shape|blend|memo|net|checklist|ladder|auto] [--candidates ...] [--prefer-fast EPS] [--abstain default|calibrated] [--graduation pointwise|sequential] [--tiers keywords,lite,probe,deep] [--no-chunk] [--minority 0.8] [--question q.json] (--lead NAME [--lead-url URL] [--lead-model M] [--lead-kind systemone|chat|clef] [--lead-key-env VAR] |
+- `understudy judge --snapshot DIR [--understudent deep|probe|keywords|lite|neighbors|rules|shape|blend|memo|net|checklist|ladder|auto] [--candidates ...] [--prefer-fast EPS] [--eval-labels FILE [--eval-margin 0.01] [--eval-min-rows 50]] [--abstain default|calibrated] [--graduation pointwise|sequential] [--tiers keywords,lite,probe,deep] [--no-chunk] [--minority 0.8] [--question q.json] (--lead NAME [--lead-url URL] [--lead-model M] [--lead-kind systemone|chat|clef] [--lead-key-env VAR] |
   --replay-lead stream.jsonl) [--audit-rate 0.1] [--save-every 100] [--layers 4,8,12] [--attn-layer L]
   [--readout auto|pool|attn] [--target 0.9] [--seed 0] [--min-examples 60]`: **the production command.** Reads
   `{"id","state"}` lines (or systemone requests `{"id"?, "questions": {name: question}, "state"}`; new questions

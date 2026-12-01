@@ -172,6 +172,15 @@ which the capture line records as `group: "<id>#<n>"`, and strip the suffix afte
 cross-validation fold, so use an id that is unique per request or shared only by requests that belong together, and
 without a `#`.
 
+### Labels for `auto`
+
+The same label file can go to `serve` (and `replay` or `judge`) as `--eval-labels FILE`. At each refit `auto` then scores
+every graduated candidate on the labeled examples in its training window and vetoes one whose accuracy is below the lead's
+by more than `--eval-margin` ([Labeled evaluation set](understudents/auto.md#labeled-evaluation-set)). `serve` names a
+question by its spec hash, not by the name in the request, so for `serve` write `question` as the `spec_hash` the capture
+log records next to `name`. Labels take effect only for states that are in the training window (the newest 2,000 lead
+answers per question), so label recent traffic; the file is read at startup.
+
 ### Scoring
 
 This script reads the capture log and the label file and prints, for one question: coverage, agreement with the lead,
@@ -336,6 +345,7 @@ sample remains the only check of accuracy.
 | `--graduation sequential` | a wrong local answer is costly; a new route | a below-target question graduated in 0.0% of simulated cases; graduation comes later and coverage is lower ([Recommendation](graduation.md#recommendation)) |
 | higher `--target` | the accuracy budget is small or the lead is close to the ground truth | coverage on questions with a thin margin ([A stricter target](benchmarks.md#a-stricter-target)) |
 | `--understudent NAME`, or `--candidates` without a design | a labeled replay shows that `auto` serves a design that loses accuracy | the coverage of the other designs ([Harmful candidates](understudents/auto.md#harmful-candidates)) |
+| `--eval-labels FILE` | an evaluation set exists for the question and `auto` serves it | coverage where a candidate is vetoed; no effect until a candidate has `--eval-min-rows` labeled rows in its window ([Labeled evaluation set](understudents/auto.md#labeled-evaluation-set)) |
 | `--prefer-fast EPS` | a cheap design's coverage is within EPS of an encoder design's | up to EPS of coverage ([Prefer fast](understudents/auto.md#prefer-fast)) |
 | `--abstain calibrated` | the threshold scan's multiplicity matters | coverage, since thresholds are chosen and certified on separate splits |
 
@@ -486,6 +496,7 @@ worker. The counters count since the process started; a restart resets them, whi
 | audits | `audits`, `audits_skipped` | `understudy_audits_total`, `understudy_audits_skipped_total`; per question `understudy_question_audits_total{result}` | background audits of local answers; `result="disagree"` over `agree` plus `disagree` is the audited disagreement rate; skipped ones (over `--max-audits`) slow demotion down |
 | demotions | `namespaces[].learners[].state` | `understudy_demotions_total`, `understudy_question_demotions_total` | each demotion; repeated demotions of one question send it to rollback |
 | learner state | `namespaces[].learners[].state` | `understudy_learners{state}`, `understudy_question_state{state}` | `learning`, `graduated`, `demoted`, or `lead_only` per question (`spec_hash`, the `question` label) |
+| labeled evaluation | `namespaces[].learners[].labels` | (none) | with `--eval-labels`: the labeled examples in the window (`in_window`) and the candidates vetoed for accuracy below the lead's (`vetoed`); `supplied: false` without labels |
 | race | `race_local`, `race_lead`, `race_capped` | `understudy_race_local_total`, `understudy_race_lead_total`, `understudy_race_capped_total` | in `race`, who answered first; capped requests behaved as in `serve` |
 | callers | `local_unverified`, `unauthorized` | `understudy_local_unverified_total`, `understudy_unauthorized_total` | callers forwarded because the lead has not accepted them recently; requests refused for a missing listener key |
 | contention | `local_busy` | `understudy_local_busy_total` | requests forwarded because the namespace's worker held it past `--local-wait-ms` (rare: refits and saves do not hold it) |

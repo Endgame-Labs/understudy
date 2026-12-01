@@ -563,6 +563,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--max-audits` | 4 | concurrent background audit calls (extra ones are skipped) |
 | `--race-max-inflight` | 64 | `race`: most lead calls in flight at once; past it a request behaves as in `serve` for that request |
 | `--prefer-fast EPS` | off | `--understudent auto`: serve the cheapest graduating candidate (by a deterministic cost model) whose coverage is within EPS of the best ([auto](understudents/auto.md#prefer-fast)) |
+| `--eval-labels FILE` | off | `--understudent auto`: a labeled evaluation set (JSONL `{"state_sha", "question", "truth"}`, with `question` the spec hash); a candidate whose accuracy on its labeled rows is below the lead's by more than `--eval-margin` (default 0.01, 1 point) is vetoed, once it has `--eval-min-rows` (default 50) of them ([auto](understudents/auto.md#labeled-evaluation-set)) |
 | `--local-wait-ms` | 5 | how long a request waits for a busy namespace before it is forwarded |
 | `--queue` | 1024 | learning queue per namespace; when full jobs are dropped and counted |
 | `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`; `SIGHUP` reopens the capture log and re-reads `--question-policy` instead) |
@@ -623,15 +624,20 @@ curl -s http://127.0.0.1:8787/status
       "route": "jev", "model": "jev-latest",
       "error": null, "pending": 0, "fit_version": 14,
       "learners": [
-        {"spec_hash": "c909de5a3f108856", "state": "graduated", "examples": 421, "type": "noul"},
-        {"spec_hash": "5be1a0e47d92c310", "state": "learning",  "examples": 87,  "type": "choice"}
+        {"spec_hash": "c909de5a3f108856", "state": "graduated", "examples": 421, "type": "noul",
+         "labels": {"supplied": false, "note": "no labeled evaluation set (--eval-labels): auto chooses among the candidates by agreement with the lead alone"}},
+        {"spec_hash": "5be1a0e47d92c310", "state": "learning",  "examples": 87,  "type": "choice",
+         "labels": {"supplied": false, "note": "no labeled evaluation set (--eval-labels): auto chooses among the candidates by agreement with the lead alone"}}
       ]
     }
   ]
 }
 ```
 
-A learner's `state` is `learning`, `graduated`, `demoted`, or `lead_only`. A namespace whose saved snapshot belongs to a
+A learner's `state` is `learning`, `graduated`, `demoted`, or `lead_only`. `labels` (`auto` only, null otherwise) says
+whether a labeled evaluation set was supplied; with `--eval-labels` it holds the file, `margin`, `min_rows`, the question's
+usable labels (`labeled_states`), and after a refit the labeled examples in the training window (`in_window`) and the
+vetoed candidates (`vetoed`) ([auto](understudents/auto.md#labeled-evaluation-set)). A namespace whose saved snapshot belongs to a
 different upstream, or that cannot be built for another reason, shows a clear `error`, forwards everything, and makes
 `/healthz` a 503. `learners` is the namespace's learners as of its worker's last job, refit, or upgrade, cached so that
 `/status` never waits for the worker (it is `null` until the namespace's learners are built, for example while a snapshot

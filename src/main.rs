@@ -213,6 +213,18 @@ struct UnderstudentOpts {
     /// run, tokens; never wall-clock) whose cv_coverage is within EPS (absolute, e.g. 0.05) of the best. Off by default.
     #[arg(long, value_name = "EPS")]
     prefer_fast: Option<f64>,
+    /// Auto: a labeled evaluation set, JSONL `{"state_sha", "question", "truth"}` (the production pilot's label file). At
+    /// each refit a graduated candidate whose accuracy on the labeled rows of its window, out of sample, is below the
+    /// lead's by more than --eval-margin is vetoed and cannot serve. Read at every start; never saved. Off by default.
+    #[arg(long, value_name = "FILE")]
+    eval_labels: Option<PathBuf>,
+    /// Auto with --eval-labels: the accuracy a candidate may lose against the lead on the labeled rows, as a fraction
+    /// (0.01 = 1 point), before it is vetoed [default: 0.01].
+    #[arg(long, value_name = "FRACTION")]
+    eval_margin: Option<f64>,
+    /// Auto with --eval-labels: labeled rows a candidate's evaluation needs before a veto can apply [default: 50].
+    #[arg(long, value_name = "N")]
+    eval_min_rows: Option<usize>,
     /// Encoder layers read by the readouts (deep, net, and the deep or net tier of a ladder or auto) [default: 4,8,12].
     #[arg(long, value_delimiter = ',')]
     layers: Option<Vec<usize>>,
@@ -384,6 +396,19 @@ impl UnderstudentOpts {
         Ok(())
     }
 
+    /// Attach `--eval-labels` (auto only).
+    fn attach_eval(&self, p: &mut Proxy) -> Result<()> {
+        let Some(f) = &self.eval_labels else {
+            ensure!(self.eval_margin.is_none() && self.eval_min_rows.is_none(), "--eval-margin and --eval-min-rows need --eval-labels");
+            return Ok(());
+        };
+        ensure!(p.settings.fit.understudent == UnderstudentKind::Auto, "--eval-labels only applies to --understudent auto");
+        let margin = self.eval_margin.unwrap_or(understudy::evalset::DEFAULT_MARGIN);
+        let min_rows = self.eval_min_rows.unwrap_or(understudy::evalset::DEFAULT_MIN_ROWS);
+        p.set_eval(Some(understudy::evalset::EvalSet::load(f, margin, min_rows)?));
+        Ok(())
+    }
+
     fn attach_encode_cache(&self, p: &mut Proxy) -> Result<()> {
         if let Some(d) = &self.encode_cache {
             p.set_encode_cache(d)?;
@@ -425,6 +450,12 @@ impl UnderstudentOpts {
         ensure!(self.give_up_after.is_none() || self.understudent == Some(UnderstudentArg::Auto), "--give-up-after only applies to --understudent auto");
         ensure!(self.prefer_fast.is_none() || self.understudent == Some(UnderstudentArg::Auto), "--prefer-fast only applies to --understudent auto");
         ensure!(self.prefer_fast.is_none_or(|e| (0.0..=1.0).contains(&e)), "--prefer-fast wants a coverage margin between 0 and 1");
+        ensure!(self.eval_labels.is_none() || self.understudent == Some(UnderstudentArg::Auto), "--eval-labels only applies to --understudent auto");
+        ensure!(self.eval_labels.is_some() || (self.eval_margin.is_none() && self.eval_min_rows.is_none()), "--eval-margin and --eval-min-rows need --eval-labels");
+        ensure!(self.eval_margin.is_none_or(|m| (0.0..=1.0).contains(&m)), "--eval-margin wants a fraction between 0 and 1 (0.01 = 1 point)");
+        if let Some(f) = &self.eval_labels {
+            understudy::evalset::EvalSet::load(f, self.eval_margin.unwrap_or(understudy::evalset::DEFAULT_MARGIN), 0)?;
+        }
         if self.kind().is_tiered() {
             check_tiers(&self.tier_list())?;
         }
@@ -505,6 +536,7 @@ fn open_snapshot(dir: &Path, question: Option<&Path>, opts: &UnderstudentOpts, l
             p.settings.group_sep = if g == "none" { None } else { g.chars().next() };
         }
         opts.attach_encode_cache(&mut p)?;
+        opts.attach_eval(&mut p)?;
         opts.attach_rules_cache(&p, Some(dir))?;
         let si = match &qf {
             Some(qf) => {
@@ -525,6 +557,7 @@ fn open_snapshot(dir: &Path, question: Option<&Path>, opts: &UnderstudentOpts, l
     let fz = opts.featurizer(qf.pair.clone(), encoder.hidden())?;
     let mut p = Proxy::new(opts.settings(), fz, encoder, lead.build(None)?);
     opts.attach_encode_cache(&mut p)?;
+    opts.attach_eval(&mut p)?;
     let si = p.understudent(&qf.name, &qf.question()?);
     opts.attach_rules_cache(&p, Some(dir))?;
     Ok((p, Some(si)))
@@ -541,6 +574,7 @@ fn main() -> Result<()> {
             let lead = Replay::from_stream(&stream)?;
             let mut p = Proxy::new(opts.settings(), fz, encoder, Some(Box::new(lead)));
             opts.attach_encode_cache(&mut p)?;
+            opts.attach_eval(&mut p)?;
             p.understudent(&qf.name, &qf.question()?);
             opts.attach_rules_cache(&p, None)?;
             let input = std::io::BufReader::new(std::fs::File::open(&stream).with_context(|| stream.display().to_string())?);
@@ -611,12 +645,14 @@ fn serve(args: understudy::serve::ServeArgs, mut opts: UnderstudentOpts) -> Resu
                 p.settings.group_sep = if g == "none" { None } else { g.chars().next() };
             }
             o.attach_encode_cache(&mut p)?;
+            o.attach_eval(&mut p)?;
             o.attach_rules_cache(&p, Some(d))?;
             return Ok(p);
         }
         let fz = o.featurizer(None, encoder.hidden())?;
         let mut p = Proxy::new(o.settings(), fz, encoder.clone(), Some(lead));
         o.attach_encode_cache(&mut p)?;
+        o.attach_eval(&mut p)?;
         o.attach_rules_cache(&p, dir)?;
         Ok(p)
     });
@@ -676,6 +712,7 @@ fn auto_config(args: understudy::serve::ServeArgs, opts: UnderstudentOpts, lazy:
         let fz = o.featurizer(None, enc.hidden())?;
         let mut p = Proxy::new(o.settings(), fz, enc, Some(lead));
         o.attach_encode_cache(&mut p)?;
+        o.attach_eval(&mut p)?;
         o.attach_rules_cache(&p, dir)?;
         Ok(p)
     });
@@ -704,6 +741,7 @@ fn load_for_serve(d: &Path, encoder: Arc<dyn Encoder>, lead: Box<dyn Lead>, o: &
         p.settings.group_sep = if g == "none" { None } else { g.chars().next() };
     }
     o.attach_encode_cache(&mut p)?;
+    o.attach_eval(&mut p)?;
     o.attach_rules_cache(&p, Some(d))?;
     Ok(p)
 }
@@ -717,6 +755,7 @@ fn serve_config(args: understudy::serve::ServeArgs, opts: UnderstudentOpts, chk:
         let fz = opts.featurizer(None, encoder.hidden())?;
         let mut p = Proxy::new(opts.settings(), fz, encoder.clone(), Some(lead));
         opts.attach_encode_cache(&mut p)?;
+        opts.attach_eval(&mut p)?;
         opts.attach_rules_cache(&p, dir)?;
         Ok(p)
     });
