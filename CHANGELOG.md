@@ -23,6 +23,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
   the last periodic save was lost, including demotions. (#16)
 - A snapshot save is crash-safe: `snapshot.json` is replaced last, by a rename, so a crash mid-save can no longer pair new
   fits with old metadata. (#16)
+- A snapshot holding examples recorded while a question was lead-only reloads. Before, those examples were saved as empty
+  encoding files, and the reload failed with `no parts`, which disabled the whole namespace. Snapshots saved that way now
+  load too. (#17)
+- Encodings completed after a lead-only spell, or after the encoder designs join an `auto` race, are written to the
+  snapshot. Before, the file of the first, smaller encoding was kept, and a restart lost the encoder features. (#17)
 
 ## [0.1.0-preview.2] - 2026-11-02
 

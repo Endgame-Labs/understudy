@@ -6,7 +6,7 @@
 //!                                 CV report), audit window, and the example window (seq, kind, state hash,
 //!                                 label, lead probabilities, encoding key)
 //! DIR/fits.<gen>/<key>.safetensors the fit's arrays: pool.{mu,sd,coef,intercept}, attn.{mu,sd,q,w,b}, refs
-//! DIR/states/<enc>.safetensors    one encoding per state: part<i>.pool (F32) and part<i>.tokens (BF16 [t, h])
+//! DIR/states/<enc>.<tag>.safetensors one encoding per state and set of parts: part<i>.pool (F32), part<i>.tokens (BF16)
 //! ```
 //! The safetensors files are standard (8-byte header length, JSON header, little-endian data), so numpy or the
 //! `safetensors` package read them. Encodings are written once and removed when no example references them.
@@ -29,6 +29,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use half::bf16;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -229,7 +230,14 @@ struct ExampleFile {
     state: String,
     label: usize,
     probs: Option<Vec<f64>>,
+    /// The encoding's key (what `Proxy::work` computes for the state).
     enc: String,
+    /// The encoding's file stem under `states/`: the key plus a tag of the parts it holds, so an encoding that gains
+    /// parts later (completed after a lead-only spell, or when the encoder designs join) is a new file. None for an
+    /// example recorded with no features (lead-only), which has no file. Version 1 snapshots have no field; their file
+    /// is the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     text_len: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -351,11 +359,13 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
     let fits_name = new_fits_dir_name(dir);
     let fits = dir.join(&fits_name);
     std::fs::create_dir_all(&fits)?;
+    // encodings are immutable files named by key and contents: written once, never rewritten in place
     let mut live: HashSet<String> = HashSet::new();
     for s in &proxy.understudents {
         for e in &s.examples {
-            if live.insert(e.enc_key.clone()) {
-                let p = dir.join("states").join(format!("{}.safetensors", e.enc_key));
+            let Some(stem) = state_file(e) else { continue };
+            if live.insert(stem.clone()) {
+                let p = dir.join("states").join(format!("{stem}.safetensors"));
                 if !p.exists() {
                     write_encoding(&p, &e.enc)?;
                 }
@@ -398,7 +408,7 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
             examples: s
                 .examples
                 .iter()
-                .map(|e| ExampleFile { seq: e.seq, kind: e.kind, state: e.state.clone(), label: e.label, probs: e.probs.clone(), enc: e.enc_key.clone(), text_len: e.text_len, group: e.group })
+                .map(|e| ExampleFile { seq: e.seq, kind: e.kind, state: e.state.clone(), label: e.label, probs: e.probs.clone(), enc: e.enc_key.clone(), file: state_file(e), text_len: e.text_len, group: e.group })
                 .collect(),
         });
     }
@@ -433,6 +443,26 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether an encoding holds nothing (an example recorded while its question was lead-only).
+fn is_empty(e: &Encoding) -> bool {
+    e.parts.is_empty() && e.mean.is_empty() && e.stat.is_empty() && e.sparse.is_none() && e.rules.is_none() && e.shape.is_none() && e.memo.is_none()
+}
+
+/// The file stem of an example's encoding: its key and a tag of which parts it holds (None when it holds none).
+fn state_file(e: &Example) -> Option<String> {
+    let c = &e.enc;
+    if is_empty(c) {
+        return None;
+    }
+    let parts = |ps: &[Part]| ps.iter().map(|p| format!("{}x{}", p.pool.len(), p.tokens)).collect::<Vec<_>>().join(",");
+    let shape = format!(
+        "p[{}] m[{}] s[{}] sp{} r{} sh{} me{}",
+        parts(&c.parts), parts(&c.mean), parts(&c.stat), u8::from(c.sparse.is_some()), u8::from(c.rules.is_some()), u8::from(c.shape.is_some()), u8::from(c.memo.is_some())
+    );
+    let tag = crate::question::hex(&sha2::Sha256::digest(shape.as_bytes()));
+    Some(format!("{}.{}", e.enc_key, &tag[..8]))
 }
 
 /// The tensor name prefixes of an encoding's three part lists.
@@ -502,7 +532,7 @@ fn read_encoding(path: &Path) -> Result<Encoding> {
     } else {
         None
     };
-    ensure!(!enc.parts.is_empty() || !enc.mean.is_empty() || !enc.stat.is_empty() || enc.sparse.is_some() || enc.rules.is_some() || enc.shape.is_some() || enc.memo.is_some(), "{}: no parts", path.display());
+    // an empty file is an example recorded with no features by an older version: it loads as an empty encoding
     Ok(enc)
 }
 
@@ -657,17 +687,23 @@ pub fn load(dir: &Path, encoder: Arc<dyn Encoder>, lead: Option<Box<dyn Lead>>,
     let mut proxy = Proxy::new(settings, pf.featurizer, encoder, lead);
     proxy.rng = pf.rng;
     proxy.seq = pf.seq;
+    let v1 = pf.format == FORMAT_V1;
     let mut encs: HashMap<String, Arc<Encoding>> = HashMap::new();
     for sf in pf.understudents {
         let mut examples = Vec::with_capacity(sf.examples.len());
         for e in sf.examples {
-            let enc = match encs.get(&e.enc) {
-                Some(x) => x.clone(),
-                None => {
-                    let x = Arc::new(read_encoding(&dir.join("states").join(format!("{}.safetensors", e.enc)))?);
-                    encs.insert(e.enc.clone(), x.clone());
-                    x
-                }
+            let file = if v1 { Some(e.enc.clone()) } else { e.file.clone() };
+            let enc = match file {
+                None => Arc::new(Encoding::default()),
+                Some(f) => match encs.get(&f) {
+                    Some(x) => x.clone(),
+                    None => {
+                        ensure!(!f.is_empty() && !f.contains(['/', '\\']) && !f.starts_with('.'), "{}: bad encoding file {f:?}", p.display());
+                        let x = Arc::new(read_encoding(&dir.join("states").join(format!("{f}.safetensors")))?);
+                        encs.insert(f, x.clone());
+                        x
+                    }
+                },
             };
             examples.push(Example { seq: e.seq, kind: e.kind, state: e.state, label: e.label, probs: e.probs, enc_key: e.enc, enc, text_len: e.text_len, group: e.group });
         }

@@ -119,6 +119,9 @@ fn examples_learned_before_the_model_arrived_train_the_encoder_designs_at_the_ne
     let before = p.understudents[si].examples.len();
     assert!(before >= 60, "{before}");
     assert!(p.understudents[si].tiers.iter().any(|t| t.serving.mode().is_some()), "a model-free design graduated");
+    // a snapshot saved before the model arrives holds the model-free features only
+    let dir = std::env::temp_dir().join(format!("understudy-lazy-auto-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    understudy::snapshot::save(&p, &dir).unwrap();
     assert!(p.add_encoder_tiers(fake(), &[K::Lite, K::Probe, K::Deep]).unwrap());
     // the next refit completes every earlier example with the encoder features and fits every design on all of them
     p.refit(si);
@@ -127,4 +130,11 @@ fn examples_learned_before_the_model_arrived_train_the_encoder_designs_at_the_ne
     assert!(u.examples.iter().all(|e| !e.enc.stat.is_empty() && !e.enc.mean.is_empty() && !e.enc.parts.is_empty()), "an earlier example was left without the encoder features");
     assert!(u.tiers.iter().all(|t| t.serving.fit.report.get("cv_agreement").is_some_and(|v| !v.is_null())), "every design fitted");
     assert!(u.tiers.iter().any(|t| t.serving.mode().is_some()), "graduation survives the upgrade");
+    // saved again into the same directory, the completed encodings reach the disk and survive a reload
+    understudy::snapshot::save(&p, &dir).unwrap();
+    let q = understudy::snapshot::load(&dir, fake(), None, |_| {}).unwrap();
+    let u = &q.understudents[si];
+    assert_eq!(u.examples.len(), before);
+    assert!(u.examples.iter().all(|e| !e.enc.stat.is_empty() && !e.enc.mean.is_empty() && !e.enc.parts.is_empty()), "a reloaded example lost its encoder features");
+    let _ = std::fs::remove_dir_all(&dir);
 }

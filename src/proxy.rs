@@ -1093,7 +1093,9 @@ impl Proxy {
                 return;
             }
             for (&i, w) in chunk.iter().zip(works) {
-                self.understudents[si].examples[i].enc = w.enc;
+                // the key too: a lead-only example was keyed without the state or rules suffix `work` adds
+                let ex = &mut self.understudents[si].examples[i];
+                (ex.enc_key, ex.enc) = (w.key, w.enc);
             }
         }
         if !self.awaiting_encoder(si) {

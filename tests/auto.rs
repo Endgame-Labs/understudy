@@ -350,16 +350,49 @@ fn each_save_writes_new_fits_and_swaps_them_in_with_snapshot_json() {
     let meta = snapshot::read_meta(&dir).unwrap();
     assert_eq!(meta["fits"], second[0].as_str());
     assert_eq!(meta["format"], "understudy-snapshot/2");
-    // a version 1 snapshot (fits in DIR/fits, no "fits" field) still loads
+    // a version 1 snapshot (fits in DIR/fits, encodings named by their key alone, no "fits" or "file" fields) still loads
     std::fs::rename(dir.join(&second[0]), dir.join("fits")).unwrap();
+    for f in std::fs::read_dir(dir.join("states")).unwrap() {
+        let p = f.unwrap().path();
+        let key = p.file_name().unwrap().to_str().unwrap().split('.').next().unwrap().to_string();
+        std::fs::rename(&p, dir.join("states").join(format!("{key}.safetensors"))).unwrap();
+    }
     let mut v1 = meta.clone();
     v1["format"] = json!("understudy-snapshot/1");
     v1.as_object_mut().unwrap().remove("fits");
+    for u in v1["understudents"].as_array_mut().unwrap() {
+        for e in u["examples"].as_array_mut().unwrap() {
+            e.as_object_mut().unwrap().remove("file");
+        }
+    }
     std::fs::write(dir.join("snapshot.json"), serde_json::to_vec(&v1).unwrap()).unwrap();
     let q = snapshot::load(&dir, Arc::new(Spy::default()), None, |_| {}).unwrap();
     assert_eq!(q.understudents[si].serving_name(), p.understudents[si].serving_name());
     assert_eq!(q.understudents[si].examples.len(), p.understudents[si].examples.len());
     snapshot::save(&q, &dir).unwrap();
     assert!(!dir.join("fits").exists(), "the first save in the new format retires DIR/fits");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_snapshot_with_examples_recorded_while_lead_only_saves_and_reloads() {
+    use understudy::snapshot;
+    let lines = stream(1000, 6, false);
+    let (mut p, si) = auto(Arc::new(Spy::default()), Some(replay_lead(&lines)), 0.1, |_| {});
+    run(&mut p, &lines[..900]);
+    assert!(p.understudents[si].lead_only.is_some(), "random labels end lead-only");
+    // examples recorded now carry no features
+    run(&mut p, &lines[900..]);
+    let empty = p.understudents[si].examples.iter().filter(|e| e.enc.sparse.is_none() && e.enc.parts.is_empty() && e.enc.shape.is_none()).count();
+    assert!(empty > 0, "some examples were recorded without features");
+    let dir = tmp("lead-only");
+    snapshot::save(&p, &dir).unwrap();
+    let q = snapshot::load(&dir, Arc::new(Spy::default()), None, |_| {}).unwrap_or_else(|e| panic!("the snapshot reloads: {e:#}"));
+    assert_eq!(q.understudents[si].examples.len(), p.understudents[si].examples.len());
+    assert_eq!(q.understudents[si].lead_only, p.understudents[si].lead_only);
+    for f in std::fs::read_dir(dir.join("states")).unwrap() {
+        let b = std::fs::read(f.unwrap().path()).unwrap();
+        assert!(b.len() > 100, "no empty encoding files are written");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
