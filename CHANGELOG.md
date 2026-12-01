@@ -6,6 +6,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+The first release that is not a preview. It fixes the ways `serve` could lose or corrupt what it learned, and closes two
+ways around the lead's own access checks.
+
 ### Added
 
 - A release process: `RELEASING.md` with the release steps, an `[Unreleased]` changelog section that each change adds to,
@@ -18,6 +23,24 @@ The release steps are in [RELEASING.md](RELEASING.md).
   restart, including during a lead outage; before, a namespace loaded only on its first successful lead answer. (#15)
 - The snapshot format is `understudy-snapshot/2`: each save writes its fits to a new `fits.<gen>` directory named in
   `snapshot.json`. Version 1 snapshots still load and are rewritten in the new format at the next save. (#16)
+
+### Fixed
+
+- `docs/security.md` says whose credentials reach the lead: without a route key, the caller's `Authorization` is forwarded,
+  background audits included. It also lists the default model download from Hugging Face. (#18)
+- `understudy serve` handles `SIGTERM` and `SIGINT`: it stops accepting, drains race lead calls and audits, finishes the
+  queued learning, saves every snapshot, and exits 0. Before, the process died without saving, and everything learned since
+  the last periodic save was lost, including demotions. (#16)
+- A snapshot save is crash-safe: `snapshot.json` is replaced last, by a rename, so a crash mid-save can no longer pair new
+  fits with old metadata. (#16)
+- A snapshot holding examples recorded while a question was lead-only reloads. Before, those examples were saved as empty
+  encoding files, and the reload failed with `no parts`, which disabled the whole namespace. Snapshots saved that way now
+  load too. (#17)
+- Encodings completed after a lead-only spell, or after the encoder designs join an `auto` race, are written to the
+  snapshot. Before, the file of the first, smaller encoding was kept, and a restart lost the encoder features. (#17)
+- `serve` learns from compressed lead responses. A caller that sends `Accept-Encoding: gzip` (Python `requests`, `httpx`,
+  Go, and Node all do by default) used to get a gzip answer from the lead that was relayed but never learned from. The
+  caller still gets the encoded bytes; learning reads a decoded copy of `gzip`, `deflate`, and `zstd` responses. (#19)
 
 ### Security
 
@@ -37,24 +60,6 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - Capture logs, snapshots, the rules cache, and the encode cache are created private to the service user: directories
   `0700` and files `0600`, whatever the umask. Before, they followed the umask and were usually world-readable, and
   snapshots hold state text. An existing capture log or snapshot is tightened when it is next opened or saved. (#37)
-
-### Fixed
-
-- `docs/security.md` says whose credentials reach the lead: without a route key, the caller's `Authorization` is forwarded,
-  background audits included. It also lists the default model download from Hugging Face. (#18)
-- `understudy serve` handles `SIGTERM` and `SIGINT`: it stops accepting, drains race lead calls and audits, finishes the
-  queued learning, saves every snapshot, and exits 0. Before, the process died without saving, and everything learned since
-  the last periodic save was lost, including demotions. (#16)
-- A snapshot save is crash-safe: `snapshot.json` is replaced last, by a rename, so a crash mid-save can no longer pair new
-  fits with old metadata. (#16)
-- A snapshot holding examples recorded while a question was lead-only reloads. Before, those examples were saved as empty
-  encoding files, and the reload failed with `no parts`, which disabled the whole namespace. Snapshots saved that way now
-  load too. (#17)
-- Encodings completed after a lead-only spell, or after the encoder designs join an `auto` race, are written to the
-  snapshot. Before, the file of the first, smaller encoding was kept, and a restart lost the encoder features. (#17)
-- `serve` learns from compressed lead responses. A caller that sends `Accept-Encoding: gzip` (Python `requests`, `httpx`,
-  Go, and Node all do by default) used to get a gzip answer from the lead that was relayed but never learned from. The
-  caller still gets the encoded bytes; learning reads a decoded copy of `gzip`, `deflate`, and `zstd` responses. (#19)
 
 ## [0.1.0-preview.2] - 2026-11-02
 
@@ -93,6 +98,7 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.0-preview.2...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0
 [0.1.0-preview.2]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.2
 [0.1.0-preview.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.1.0-preview.1
