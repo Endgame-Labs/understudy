@@ -6,6 +6,10 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+An opt-in graduation policy that bounds false graduations across repeated refits at far less cost than `sequential`.
+
 ### Added
 
 - `--graduation paced`: alpha-spending over the examples a question has learned rather than its refits. A look is counted when
@@ -359,7 +363,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.5.0
 [0.4.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.4.1
 [0.4.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.4.0
 [0.3.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.1

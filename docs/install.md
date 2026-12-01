@@ -2,13 +2,13 @@
 
 Understudy ships as a single `understudy` binary. Releases are built for four targets: `x86_64-unknown-linux-gnu`,
 `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, and `aarch64-apple-darwin`. The current release is
-`v0.4.1`.
+`v0.5.0`.
 
 | channel | command |
 |---|---|
 | Homebrew | `brew install endgame-labs/oss/understudy` |
 | Shell installer | `curl -fsSL https://github.com/endgame-labs/understudy/releases/latest/download/understudy-installer.sh \| sh` |
-| Debian package | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.4.1/understudy_0.4.1_amd64.deb && sudo apt install ./understudy_0.4.1_amd64.deb` |
+| Debian package | `curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.5.0/understudy_0.5.0_amd64.deb && sudo apt install ./understudy_0.5.0_amd64.deb` |
 | Container image | `docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data ghcr.io/endgame-labs/understudy:latest --require-key-env UNDERSTUDY_KEY --lead-url <URL>` |
 | Source | `cargo install --git https://github.com/endgame-labs/understudy` |
 
@@ -40,9 +40,9 @@ Each release carries an `amd64` and an `arm64` `.deb` as release assets. Downloa
 
 ```bash
 # amd64
-curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.4.1/understudy_0.4.1_amd64.deb && sudo apt install ./understudy_0.4.1_amd64.deb
+curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.5.0/understudy_0.5.0_amd64.deb && sudo apt install ./understudy_0.5.0_amd64.deb
 # arm64
-curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.4.1/understudy_0.4.1_arm64.deb && sudo apt install ./understudy_0.4.1_arm64.deb
+curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.5.0/understudy_0.5.0_arm64.deb && sudo apt install ./understudy_0.5.0_arm64.deb
 ```
 
 A pre-release package is versioned with `~` (`0.2.0~rc.1`), which Debian sorts before the release, and GitHub rewrites the `~`
@@ -90,8 +90,8 @@ This needs a Rust toolchain at the version in `rust-version` in `Cargo.toml`. Th
 Every release archive has a `.sha256` file next to it, and the release also carries `sha256.sum` with all of them.
 
 ```bash
-curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.4.1/understudy-x86_64-unknown-linux-gnu.tar.xz
-curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.4.1/understudy-x86_64-unknown-linux-gnu.tar.xz.sha256
+curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.5.0/understudy-x86_64-unknown-linux-gnu.tar.xz
+curl -fsSLO https://github.com/endgame-labs/understudy/releases/download/v0.5.0/understudy-x86_64-unknown-linux-gnu.tar.xz.sha256
 sha256sum -c understudy-x86_64-unknown-linux-gnu.tar.xz.sha256
 ```
 
@@ -103,4 +103,4 @@ On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`.
 understudy --version
 ```
 
-The output is `understudy 0.4.1`.
+The output is `understudy 0.5.0`.
