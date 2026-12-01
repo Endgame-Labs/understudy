@@ -2282,10 +2282,15 @@ fn a_graduated_question_is_answered_locally_only_to_callers_the_lead_accepted() 
     }
 }
 
-/// A lead that accepts `Bearer good` until `revoked` is set, then refuses everyone with a 401.
-fn revocable_lead(revoked: Arc<std::sync::atomic::AtomicBool>) -> Handler {
+/// A lead that accepts `Bearer good` until `revoked` is set, then refuses everyone with a 401; every answer takes
+/// `delay_ms`, so race mode's local answer wins when the test needs it to.
+fn revocable_lead(revoked: Arc<std::sync::atomic::AtomicBool>, delay_ms: Arc<AtomicU64>) -> Handler {
     let inner = checking_lead();
-    Arc::new(move |s: &Seen| if revoked.load(Ordering::SeqCst) { reply(401, &[("content-type", "application/json")], br#"{"error":"revoked"}"#.to_vec()) } else { inner(s) })
+    Arc::new(move |s: &Seen| {
+        let mut r = if revoked.load(Ordering::SeqCst) { reply(401, &[("content-type", "application/json")], br#"{"error":"revoked"}"#.to_vec()) } else { inner(s) };
+        r.delay = Duration::from_millis(delay_ms.load(Ordering::SeqCst));
+        r
+    })
 }
 
 /// Teach a graduated learner to the caller `Bearer good` on the server.
@@ -2310,11 +2315,15 @@ fn a_401_from_an_audit_or_a_race_lead_call_revokes_the_caller_at_once() {
     // local answers for --caller-check-secs while audits and race lead calls came back 401
     for mode in [ServeMode::Serve, ServeMode::Race] {
         let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let up = Fake::start(revocable_lead(revoked.clone()));
+        let delay = Arc::new(AtomicU64::new(0));
+        let up = Fake::start(revocable_lead(revoked.clone(), delay.clone()));
         let mut c = config(mode, &up.url(), &up.url());
         c.audit_rate = 1.0;
         let srv = start(c).unwrap();
         graduate_for_good(&srv);
+        // from here the lead is slow, so in race mode the local answer is returned first (not a timing assumption on
+        // a loaded runner: 400 ms against a local prediction of well under a millisecond)
+        delay.store(400, Ordering::SeqCst);
         let ag = agent();
         let good = [("authorization", "Bearer good")];
         let st = "alpha error error beta error";
