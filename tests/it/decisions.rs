@@ -1,7 +1,9 @@
 //! `understudy serve` in front of an OpenAI Decisions lead, against a local fake `/v1/decisions` (no network, no paid
 //! calls): the request bytes go upstream unchanged, learning reads the ordered answers, a graduated request is answered
 //! locally in the Decisions shape, errors pass through, images and refusals are never learned, and snapshots survive a
-//! restart. The response fixtures in `fixtures/decisions/` were recorded from the real API.
+//! restart. Every error class (4xx, 429 with `Retry-After`, 5xx, refusals, partial, malformed, and truncated answers) is
+//! relayed as the lead sent it and teaches nothing. The response fixtures in `fixtures/decisions/` were recorded from the
+//! real APIs (OpenAI's, and Fireworks' as `fireworks.*`, with `request_id` removed).
 
 use clap::Parser;
 use serde_json::{Value, json};
@@ -27,6 +29,7 @@ struct Seen {
     headers: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 struct Reply {
     status: u16,
     headers: Vec<(String, String)>,
@@ -298,28 +301,206 @@ fn learns_from_decisions_answers_until_graduation_then_answers_locally_in_the_de
     assert_eq!(out.h("x-understudy"), Some("lead"));
 }
 
-#[test]
-fn lead_errors_pass_through_unchanged_and_teach_nothing() {
-    let invalid = include_bytes!("fixtures/decisions/invalid.response.json").to_vec();
-    let cases: Vec<(u16, Vec<(&str, &str)>, Vec<u8>)> = vec![
-        (400, vec![("content-type", "application/json")], invalid),
-        (429, vec![("content-type", "application/json"), ("retry-after", "7")], br#"{"error":{"message":"Rate limit reached","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#.to_vec()),
+/// A fake lead that answers like `oracle`, or with the reply set in its switch while one is set.
+fn switched() -> (Fake, Arc<Mutex<Option<Reply>>>) {
+    let switch: Arc<Mutex<Option<Reply>>> = Arc::new(Mutex::new(None));
+    let sw = switch.clone();
+    let up = Fake::start(move |s| sw.lock().unwrap().clone().unwrap_or_else(|| oracle(s)));
+    (up, switch)
+}
+
+/// Example counts of the namespace's learners, in creation order.
+fn examples(srv: &Server) -> Vec<usize> {
+    learners(srv).into_iter().map(|(_, n)| n).collect()
+}
+
+/// One error class: the status, the headers the lead sends, and its body. The 400 is OpenAI's and the 422 Fireworks'
+/// (both recorded); the rest follow OpenAI's documented `{"error": {message, type, param, code}}` shape, or none.
+fn error_cases() -> Vec<(u16, Vec<(&'static str, &'static str)>, Vec<u8>)> {
+    let json = ("content-type", "application/json");
+    vec![
+        (400, vec![json], include_bytes!("fixtures/decisions/invalid.response.json").to_vec()),
+        (401, vec![json, ("www-authenticate", "Bearer")], br#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#.to_vec()),
+        (403, vec![json], br#"{"error":{"message":"The project does not have access to this model.","type":"invalid_request_error","param":null,"code":"permission_denied"}}"#.to_vec()),
+        (404, vec![json], br#"{"error":{"message":"The model does not exist or you do not have access to it.","type":"invalid_request_error","param":null,"code":"model_not_found"}}"#.to_vec()),
+        (422, vec![json], include_bytes!("fixtures/decisions/fireworks.invalid.response.json").to_vec()),
+        (
+            429,
+            vec![json, ("retry-after", "7"), ("x-ratelimit-remaining-requests", "0"), ("x-ratelimit-reset-requests", "7s")],
+            br#"{"error":{"message":"Rate limit reached for requests.","type":"requests","param":null,"code":"rate_limit_exceeded"}}"#.to_vec(),
+        ),
+        (429, vec![json], br#"{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}"#.to_vec()),
         (500, vec![("content-type", "text/plain")], b"boom".to_vec()),
-    ];
+        (502, vec![("content-type", "text/html")], b"<html><body>502 Bad Gateway</body></html>".to_vec()),
+        (503, vec![json, ("retry-after", "30")], br#"{"error":{"message":"The engine is currently overloaded.","type":"server_error","param":null,"code":null}}"#.to_vec()),
+        (504, vec![], vec![]),
+    ]
+}
+
+#[test]
+fn every_error_class_is_relayed_unchanged_and_teaches_nothing() {
     for mode in [ServeMode::Shadow, ServeMode::Serve, ServeMode::Race] {
-        for (status, headers, body) in &cases {
-            let (st, h2, b2) = (*status, headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>(), body.clone());
-            let up = Fake::start(move |_| Reply { status: st, headers: h2.clone(), body: b2.clone() });
-            let srv = start(config(mode, &up)).unwrap();
-            let out = post(&srv, &request(json!("x"), mixed()));
-            assert_eq!((out.status, &out.body, out.h("x-understudy")), (*status, body, Some("lead")), "{mode:?}");
-            for (k, v) in headers {
-                assert_eq!(out.h(k), Some(*v), "{mode:?} {status} {k}");
+        let (up, switch) = switched();
+        let srv = start(config(mode, &up)).unwrap();
+        // before any answer (no namespace yet), then once the learners exist and have examples
+        for warm in [false, true] {
+            if warm {
+                teach(&srv, 30, 8, &mixed());
             }
-            assert_eq!(up.calls(), 1, "never retried");
-            assert!(srv.wait_idle(Duration::from_secs(5)));
-            assert!(learners(&srv).iter().all(|(_, n)| *n == 0), "{mode:?} {status}");
+            let before = examples(&srv);
+            assert_eq!(before.len(), if warm { 3 } else { 0 }, "{mode:?}");
+            for (status, headers, body) in error_cases() {
+                *switch.lock().unwrap() = Some(reply(status, &headers, body.clone()));
+                let calls = up.calls();
+                let out = post(&srv, &request(json!("checkout error error error"), mixed()));
+                let ctx = format!("{mode:?} warm={warm} {status}");
+                assert_eq!((out.status, out.h("x-understudy")), (status, Some("lead")), "{ctx}");
+                assert_eq!(out.body, body, "{ctx}: the body is relayed byte for byte");
+                for (k, v) in &headers {
+                    assert_eq!(out.h(k), Some(*v), "{ctx}: {k} is relayed");
+                }
+                assert_eq!(up.calls(), calls + 1, "{ctx}: never retried");
+                assert!(srv.wait_idle(Duration::from_secs(10)));
+                assert_eq!(examples(&srv), before, "{ctx}: nothing is learned");
+            }
+            *switch.lock().unwrap() = None;
         }
+        assert_eq!(srv.status()["upstream_errors"], 0, "{mode:?}: a lead's error status is a response, not an upstream error");
+    }
+}
+
+#[test]
+fn a_401_or_403_from_the_lead_is_relayed_and_the_caller_is_never_answered_locally() {
+    // the route sends no key of its own: callers' keys go to the lead, which accepts only "Bearer good" until revoked
+    let revoked = Arc::new(Mutex::new(false));
+    let rv = revoked.clone();
+    let up = Fake::start(move |s| {
+        let auth = s.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
+        match auth {
+            Some("Bearer good") if !*rv.lock().unwrap() => oracle(s),
+            Some("Bearer good") => reply(403, &[("content-type", "application/json")], &br#"{"error":{"message":"This key was revoked.","type":"invalid_request_error","param":null,"code":"permission_denied"}}"#[..]),
+            _ => reply(401, &[("content-type", "application/json"), ("www-authenticate", "Bearer")], &br#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#[..]),
+        }
+    });
+    let mut c = config(ServeMode::Serve, &up);
+    c.routes[0].bearer = None;
+    let srv = start(c).unwrap();
+    let good = [("authorization", "Bearer good")];
+    let mut r = Xoshiro::new(12);
+    for i in 0..220 {
+        let error = r.uniform() < 0.35;
+        let out = post_to(srv.addr, "/v1/decisions", &request(json!(ticket(&mut r, error)), mixed()), &good);
+        assert_eq!(out.status, 200);
+        if i % 20 == 19 {
+            assert!(srv.wait_idle(Duration::from_secs(30)));
+        }
+    }
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    assert!(learners(&srv).iter().all(|(s, _)| s == "graduated"), "{:?}", learners(&srv));
+    let graduated = request(json!("alpha error error beta error"), mixed());
+    assert_eq!(post_to(srv.addr, "/v1/decisions", &graduated, &good).h("x-understudy"), Some("local"), "the accepted caller is answered locally");
+    let before = examples(&srv);
+    // a bad key, or none, gets the lead's 401 as it was sent, never a local answer
+    for extra in [&[("authorization", "Bearer stolen")][..], &[][..]] {
+        let out = post_to(srv.addr, "/v1/decisions", &graduated, extra);
+        assert_eq!((out.status, out.h("x-understudy"), out.h("www-authenticate")), (401, Some("lead"), Some("Bearer")), "{extra:?}");
+        assert_eq!(out.json()["error"]["code"], "invalid_api_key");
+    }
+    // the lead revokes the good key: a forwarded request (a new question) gets its 403, and the caller loses local answers
+    *revoked.lock().unwrap() = true;
+    let mut qs = mixed();
+    qs.as_array_mut().unwrap().push(json!({"type": "predicate", "name": "refund", "instructions": "Does the ticket mention a refund?"}));
+    let out = post_to(srv.addr, "/v1/decisions", &request(json!("alpha error"), qs), &good);
+    assert_eq!((out.status, out.h("x-understudy")), (403, Some("lead")));
+    assert_eq!(out.json()["error"]["code"], "permission_denied");
+    let out = post_to(srv.addr, "/v1/decisions", &graduated, &good);
+    assert_eq!((out.status, out.h("x-understudy")), (403, Some("lead")), "a revoked caller is forwarded, and gets the lead's 403");
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(examples(&srv)[..3], before[..], "the refusals teach nothing");
+}
+
+#[test]
+fn partial_answers_teach_only_the_questions_they_answer() {
+    // the lead answers the two named questions, in reverse order, and leaves out the unnamed one
+    let up = Fake::start(|s| {
+        let r = oracle(s);
+        let mut v: Value = serde_json::from_slice(&r.body).unwrap();
+        let a: Vec<Value> = v["answers"].as_array().unwrap().iter().rev().filter(|a| !a["name"].is_null()).cloned().collect();
+        v["answers"] = json!(a);
+        reply(200, &[("content-type", "application/json")], serde_json::to_vec(&v).unwrap())
+    });
+    let dir = tmp("partial");
+    let log = dir.join("capture.jsonl");
+    let mut c = config(ServeMode::Serve, &up);
+    c.capture = Some(log.clone());
+    let srv = start(c).unwrap();
+    teach(&srv, 60, 9, &mixed());
+    let n = examples(&srv);
+    assert_eq!(n.len(), 3);
+    assert!(n[0] >= 40 && n[2] == n[0], "the named questions are matched by name and learned: {n:?}");
+    assert_eq!(n[1], 0, "the unanswered question learns nothing: {n:?}");
+    // a request whose question set has an unanswered member is never answered locally
+    let calls = up.calls();
+    assert_eq!(post(&srv, &request(json!("ok ok ok alpha"), mixed())).h("x-understudy"), Some("lead"));
+    assert_eq!(up.calls(), calls + 1);
+    srv.stop();
+    let last: Value = serde_json::from_str(std::fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap();
+    let leads: Vec<Value> = last["questions"].as_array().unwrap().iter().map(|q| q["lead"].clone()).collect();
+    assert_eq!((leads[0].clone(), leads[1].clone(), leads[2].clone()), (json!("false"), Value::Null, json!("0")), "{last}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A lead that reads the request, then sends a 200 whose body ends before its `Content-Length` and closes.
+fn cut_off_lead(seen: Arc<Mutex<usize>>) -> SocketAddr {
+    use std::io::Write;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            *seen.lock().unwrap() += 1;
+            let mut buf = vec![];
+            let mut chunk = [0u8; 4096];
+            // the headers, then as many body bytes as their Content-Length says
+            loop {
+                let n = s.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    if buf.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 400\r\nconnection: close\r\n\r\n{\"model\":\"gpt-6-luna\",\"answers\":[{\"type\":\"predicate\"");
+            let _ = s.flush();
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_response_cut_off_in_transit_is_a_502_and_teaches_nothing() {
+    for mode in [ServeMode::Shadow, ServeMode::Serve, ServeMode::Race] {
+        let seen = Arc::new(Mutex::new(0));
+        let addr = cut_off_lead(seen.clone());
+        let mut c = ServeConfig::new(factory());
+        c.bind = "127.0.0.1:0".into();
+        c.mode = mode;
+        c.routes = vec![route(&format!("http://{addr}/v1/decisions"))];
+        c.timeout = Duration::from_secs(10);
+        let srv = start(c).unwrap();
+        let out = post(&srv, &request(json!("checkout error"), mixed()));
+        assert_eq!((out.status, out.h("x-understudy")), (502, Some("error")), "{mode:?}: {}", String::from_utf8_lossy(&out.body));
+        assert_eq!(out.json()["error"]["type"], "upstream_unreachable", "{mode:?}");
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        assert_eq!(*seen.lock().unwrap(), 1, "{mode:?}: never retried");
+        assert!(learners(&srv).is_empty(), "{mode:?}");
+        assert_eq!(srv.status()["upstream_errors"], 1, "{mode:?}");
     }
 }
 

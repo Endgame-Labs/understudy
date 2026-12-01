@@ -438,4 +438,28 @@ mod tests {
         ]));
         assert_eq!(r["usage"]["total_tokens"], 0);
     }
+
+    #[test]
+    fn fireworks_answers_read_as_openai_answers_do() {
+        // recorded from Fireworks' /inference/v1/decisions; its choice `confidence` is not the top probability, and is not read
+        let req: Value = serde_json::from_str(include_str!("../tests/it/fixtures/decisions/fireworks.mixed.request.json")).unwrap();
+        let so: Value = serde_json::from_slice(&lead_answers(&req, include_bytes!("../tests/it/fixtures/decisions/fireworks.mixed.response.json")).unwrap()).unwrap();
+        assert_eq!(so["model"], "accounts/fireworks/models/rune");
+        assert_eq!(so["answers"]["team"]["choice"], "engineering");
+        assert_eq!(so["answers"]["severity"]["probabilities"].as_object().unwrap().len(), 3);
+        assert_eq!(so["usage"], json!({"input_tokens": 384, "cached_input_tokens": 0, "output_tokens": 0}));
+        let t = to_systemone(&req);
+        for (name, a) in so["answers"].as_object().unwrap() {
+            let q = Question::from_wire(&t["questions"][name], None).unwrap();
+            assert!(q.parse_answer(a).is_ok(), "{name}");
+        }
+        assert_eq!(so["answers"].as_object().unwrap().len(), 3);
+        // an unnamed predicate and a boolean choice
+        let req: Value = serde_json::from_str(include_str!("../tests/it/fixtures/decisions/fireworks.unnamed.request.json")).unwrap();
+        let so: Value = serde_json::from_slice(&lead_answers(&req, include_bytes!("../tests/it/fixtures/decisions/fireworks.unnamed.response.json")).unwrap()).unwrap();
+        assert_eq!(so["answers"]["#0"]["type"], "noul");
+        assert_eq!(so["answers"]["needs_reply"]["choice"], "true");
+        // its errors are not Decisions responses
+        assert!(lead_answers(&req, include_bytes!("../tests/it/fixtures/decisions/fireworks.invalid.response.json")).is_none());
+    }
 }
