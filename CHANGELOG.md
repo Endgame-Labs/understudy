@@ -6,6 +6,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+Operability: refits and snapshot saves no longer hold up local answers, Prometheus metrics, capture log rotation,
+per-question serving rules that change without a restart, an optional labeled evaluation that vetoes `auto` designs
+less accurate than the lead, and a tested wire contract for the OpenAI Decisions adapter.
+
 ### Added
 
 - `--question-policy FILE`: per-question serving rules by spec hash, optionally per model. `forward` keeps a question off
@@ -328,7 +334,8 @@ First public preview release.
 - Release pipeline: archives for x86_64 and aarch64 Linux and macOS with SHA-256 checksums, a shell installer, a Homebrew
   formula, `.deb` packages, and a container image.
 
-[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/endgame-labs/understudy/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.4.0
 [0.3.1]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.1
 [0.3.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.3.0
 [0.2.0]: https://github.com/endgame-labs/understudy/releases/tag/v0.2.0
