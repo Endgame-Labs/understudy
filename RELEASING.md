@@ -15,6 +15,16 @@ follow it:
 | [docker](.github/workflows/docker.yml) | `ghcr.io/endgame-labs/understudy:X.Y.Z`, plus `latest` (or `preview` for a pre-release) |
 | [Publish Homebrew formula](.github/workflows/publish-homebrew.yml) | `Formula/understudy.rb` in `Endgame-Labs/homebrew-oss` |
 
+## Publishing while the token is read-only
+
+An Endgame-Labs organization policy makes every workflow's `GITHUB_TOKEN` read-only. The Release workflow still builds
+every artifact, but its `host` job fails at "Create GitHub Release" with HTTP 403 (`Resource not accessible by
+integration`), and deb, docker, and the Homebrew formula, which run only after a successful Release, do not start.
+Until the policy changes, a maintainer with write access publishes the release by hand from that run's artifacts: they
+create the release for the tag with the changelog section as its notes, upload the artifacts after checking their
+checksums, and run the deb, docker, and Homebrew workflows for the tag with `workflow_dispatch` or by hand. Step 7 below
+then means: wait until the Release run's build jobs have succeeded, and hand the tag to that maintainer.
+
 ## Changelog
 
 Every change that a user can see adds a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same
