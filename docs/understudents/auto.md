@@ -27,7 +27,9 @@ flowchart TD
 
 - **Candidates:** `--candidates`, default `keywords,lite,probe,deep`. Any of `rules` (first only), `keywords`, `lite`, `probe`,
   `deep`, `shape`, `blend`, `memo`. In `serve`, a race of model-free candidates only (`rules`, `keywords`, `shape`,
-  `checklist`, `memo`) never loads or fetches the embedding model.
+  `checklist`, `memo`) never loads or fetches the embedding model. `--layers`, `--attn-layer`, and `--readout` need a `deep`
+  or `net` candidate; `serve` holds them for those tiers until the model loads, and refuses to start when no candidate
+  reads them.
 - **Serving candidate:** among the graduating ones, the highest `cv_coverage`. Candidates within **one standard error**
   of that coverage (`sqrt(c(1−c)/n)`, `n` = rows fitted) are tied, and the one with the lower *cost class* wins, then
   the earlier in the list (cheapest first). Cost is the candidate's measured encode time plus prediction time, compared by

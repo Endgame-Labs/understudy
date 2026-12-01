@@ -232,3 +232,71 @@ fn a_failed_background_model_download_leaves_no_cache_directories() {
     assert!(hub_calls > 0, "the download was attempted: {log}");
     assert!(written.is_empty(), "a failed download leaves nothing behind: {written:?}\n{log}");
 }
+
+/// Run `serve` with `args` (plus a loopback bind, no default routes, and no model download) where it must refuse to
+/// start: its exit status and stderr.
+fn serve_refuses(cwd: &Path, args: &[&str]) -> (std::process::ExitStatus, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_understudy"))
+        .args(["serve", "--bind", "127.0.0.1:0", "--no-default-routes", "--no-model-download", "--no-capture", "--no-snapshots"])
+        .args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let st = wait_exit(&mut child, Duration::from_secs(30)).unwrap_or_else(|| panic!("serve {args:?} did not exit"));
+    let mut err = String::new();
+    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    (st, err)
+}
+
+#[test]
+fn deep_options_that_no_candidate_reads_stop_serve_at_startup() {
+    let cwd = tmp("refuse");
+    let url = "http://127.0.0.1:9/v1/systemone";
+    let wrong = "only apply to deep, net, and a ladder or auto with a deep or net tier";
+    for (args, msg) in [
+        (vec!["--candidates", "keywords,shape,checklist,memo", "--layers", "4,8,12"], wrong),
+        (vec!["--candidates", "keywords,lite", "--readout", "attn"], wrong),
+        (vec!["--understudent", "keywords", "--attn-layer", "8"], wrong),
+        (vec!["--layers", "4,8", "--attn-layer", "12"], "the attention layer 12 must be one of the layers"),
+    ] {
+        let (st, err) = serve_refuses(&cwd, &[&["--lead-url", url][..], &args].concat());
+        assert!(!st.success(), "{args:?} started: {err}");
+        assert!(err.contains(msg), "{args:?}: {err}");
+        assert!(!err.contains("on http://"), "{args:?} listened: {err}");
+    }
+    assert_eq!(tree(&cwd), Vec::<PathBuf>::new());
+    std::fs::remove_dir_all(&cwd).unwrap();
+}
+
+#[test]
+fn deep_options_are_held_while_only_the_model_free_designs_race() {
+    let root = tmp("held");
+    let (cwd, home) = (root.join("cwd"), root.join("home"));
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let lead = understudy::demo::lead("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/systemone", lead.addr);
+    let h = home.display().to_string();
+    let env = [("HOME", h.as_str()), ("HF_HOME", ""), ("HF_HUB_CACHE", ""), ("XDG_CONFIG_HOME", ""), ("UNDERSTUDY_LEADS", ""), ("EG2_MODEL_DIR", "")];
+    // default auto with no model on disk and no download: deep never joins, and the model-free designs still learn
+    let flags = ["--mode", "shadow", "--no-capture", "--no-snapshots", "--lead-url", &url, "--layers", "4,8,12", "--attn-layer", "8", "--readout", "attn"];
+    let mut p = spawn_with(&cwd, &["--no-model-download"], &flags, &env);
+    let n = 250;
+    let s = understudy::demo::send(&format!("http://{}", p.addr), Some(n), &[], |_| {}).unwrap();
+    assert_eq!(s.errors, 0);
+    let end = Instant::now() + Duration::from_secs(30);
+    while status(p.addr)["learned"].as_u64() != Some(n as u64) {
+        assert!(Instant::now() < end, "the learner never took the requests in: {} {}", status(p.addr), p.stderr.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let st = status(p.addr);
+    assert_eq!(st["learn_errors"], json!(0), "{st}");
+    assert!(st["namespaces"][0]["error"].is_null(), "{st}");
+    assert_eq!(st["namespaces"][0]["learners"][0]["state"], "graduated", "{st}");
+    assert_eq!(ureq::get(&format!("http://{}/healthz", p.addr)).call().unwrap().status(), 200);
+    signal(&p.child, "TERM");
+    assert!(wait_exit(&mut p.child, Duration::from_secs(30)).is_some_and(|s| s.success()), "{}", p.stderr.lock().unwrap());
+    std::fs::remove_dir_all(&root).unwrap();
+}

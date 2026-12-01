@@ -249,7 +249,8 @@ refit's timings (`refits[].secs`, `fit_secs`; a ladder also `refits[].tiers.<tie
 - **deep** is the behavior described in "Deep design".
 - **`probe`** is the plain linear probe: `linear.rs` minimizes sklearn's `LogisticRegression(C=0.5, lbfgs, L2)`
   objective (`C·Σ wᵢ lossᵢ + ½‖w‖²`, intercept unpenalized; solved scaled by `1/Σ wᵢ`). The encoder stops at layer 8
-  and no token states are stored. `--layers`, `--attn-layer`, `--readout` apply only to `deep` and a ladder's deep tier.
+  and no token states are stored. `--layers`, `--attn-layer`, `--readout` apply only to `deep`, `net`, and the deep or net
+  tier of a ladder or `auto`.
 - **keywords** features: for each state text (a pair's two texts are salted apart and summed), lowercase character
   3-, 4-, and 5-grams and word (alphanumeric run) unigrams and bigrams are hashed (FNV-1a, splitmix finalizer) into
   2^18 buckets with a sign from another hash bit; counts per distinct feature get sublinear tf (`1 + ln c`), signed
@@ -719,7 +720,17 @@ add_encoder_tiers`: the new candidates start unfitted and the existing fits, exa
 that was saved with the encoder needs it to load: the namespace waits for a fetch in progress and otherwise reports an error that
 names `understudy model fetch`. `--candidates` still names the race (those that need the encoder join late). When every
 candidate is model-free (for example `--candidates keywords,shape,checklist,memo`), the model is never loaded or fetched and
-the snapshot records no encoder; only a saved snapshot that was made with the encoder loads it.
+the snapshot records no encoder; only a saved snapshot that was made with the encoder loads it. `--layers`, `--attn-layer`,
+and `--readout` are checked at startup against the whole candidate set, including the deep and net tiers that join with the
+model: `serve` exits non-zero with the error when no candidate reads them or when `--attn-layer` is not one of `--layers`.
+While only the model-free designs race (before the model loads, or for the whole run with `--no-model-download` and no
+model on disk), the options are held for the deep and net tiers and the model-free designs learn as usual.
+
+**Health.** `GET /healthz` is `200 ok` while every namespace can learn. A namespace whose learners could not be built
+(a snapshot from another upstream, flags that differ from its snapshot, a snapshot that needs a missing model) keeps
+forwarding every request and makes it a `503` with a `text/plain` body naming the route and model of each such
+namespace: `unhealthy: 1 namespace(s) cannot learn (route R model M); GET /status shows each error`. The error text
+itself is only in `GET /status` (`namespaces[].error`), which the listener key guards.
 
 **Upstreams.** A request is routed by its `model`. The routes are the leads of the lead config file (each with a `route`, else
 its `model`, as the pattern: exact, or a prefix ending in `*`), plus `--route MODEL=URL` (System One) and

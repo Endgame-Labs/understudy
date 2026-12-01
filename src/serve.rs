@@ -1219,7 +1219,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let path = rq.target.split('?').next().unwrap_or("").to_string();
     let post = rq.method == "POST";
     if (post, path.as_str()) == (false, "/healthz") {
-        return (reply(200, &[("content-type".into(), "text/plain".into())], b"ok\n".to_vec(), "local"), None);
+        return (healthz(sh), None);
     }
     // the listener key, when one is required, before anything else is read or answered
     let Ok(key_in_auth) = sh.listener_auth(&rq.headers) else {
@@ -1795,6 +1795,25 @@ fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstr
             sh.log(entry);
         }
     }
+}
+
+/// `GET /healthz`: `ok`, or a 503 naming each namespace that can never learn (its proxy failed to build). The errors
+/// themselves are only in `/status`, which the listener key guards.
+fn healthz(sh: &Arc<Shared>) -> http::Response {
+    let failed: Vec<String> = sh
+        .nss
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|ns| ns.core.error.lock().unwrap_or_else(|e| e.into_inner()).is_some())
+        .map(|ns| format!("route {} model {}", ns.core.route, ns.core.model))
+        .collect();
+    let (status, body) = if failed.is_empty() {
+        (200, "ok\n".to_string())
+    } else {
+        (503, format!("unhealthy: {} namespace(s) cannot learn ({}); GET /status shows each error\n", failed.len(), failed.join(", ")))
+    };
+    reply(status, &[("content-type".into(), "text/plain".into())], body.into_bytes(), "local")
 }
 
 fn status_json(sh: &Arc<Shared>) -> Value {

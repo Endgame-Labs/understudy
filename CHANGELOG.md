@@ -38,6 +38,16 @@ The release steps are in [RELEASING.md](RELEASING.md).
   the README, security, getting-started, and API docs. `--no-capture --no-snapshots` alone left the default `auto` free to
   download the embedding model into the Hugging Face cache. A failed model fetch now removes the directories it created
   instead of leaving an empty `models--google--embeddinggemma-2/snapshots/<rev>` behind. (#43)
+- `serve` with the default `auto` understudent and `--layers`, `--attn-layer`, or `--readout` no longer fails every
+  namespace while only the model-free designs race: the options are checked at startup against every candidate, including
+  the deep and net tiers that join when the model loads, and held for those tiers. A combination no candidate can use
+  (for example `--candidates keywords,shape --layers 4,8,12`, or an `--attn-layer` outside `--layers`) stops `serve` at
+  startup with the error. (#45)
+
+### Changed
+
+- `GET /healthz` returns a 503 that names the route and model of each namespace that can never learn (its learners could
+  not be built), instead of `200 ok`. The error text stays in `GET /status`. (#45)
 
 ### Security
 

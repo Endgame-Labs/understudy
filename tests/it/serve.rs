@@ -359,6 +359,27 @@ fn bad_client_requests_and_the_utility_endpoints() {
 }
 
 #[test]
+fn healthz_is_unhealthy_while_a_namespace_can_never_learn() {
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.factory = Arc::new(|_, _| anyhow::bail!("this namespace's learner can not be built"));
+    let srv = start(c).unwrap();
+    let health = || match agent().get(&format!("http://{}/healthz", srv.addr)).call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    assert_eq!(health(), (200, "ok\n".to_string()), "no namespace yet");
+    // the lead's answers still reach the caller; the namespace stores a permanent error on its first job
+    assert_eq!(post(srv.addr, &request(RUNE, "alpha error", spec())).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert!(ns_list(&srv)[0]["error"].as_str().unwrap().contains("can not be built"));
+    let (status, body) = health();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.starts_with("unhealthy: 1 namespace(s) cannot learn") && body.contains(&format!("route rune model {RUNE}")), "{body}");
+    assert!(!body.contains("can not be built"), "the error itself is only in /status: {body}");
+}
+
+#[test]
 fn routing_by_model_and_credentials() {
     let (rune, jev) = (Fake::start(oracle(true, Duration::ZERO)), Fake::start(oracle(true, Duration::ZERO)));
     let mut c = config(ServeMode::Forward, &rune.url(), &jev.url());

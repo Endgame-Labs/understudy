@@ -209,7 +209,7 @@ struct UnderstudentOpts {
     /// run, tokens; never wall-clock) whose cv_coverage is within EPS (absolute, e.g. 0.05) of the best. Off by default.
     #[arg(long, value_name = "EPS")]
     prefer_fast: Option<f64>,
-    /// Encoder layers read by the readouts (deep, ladder) [default: 4,8,12].
+    /// Encoder layers read by the readouts (deep, net, and the deep or net tier of a ladder or auto) [default: 4,8,12].
     #[arg(long, value_delimiter = ',')]
     layers: Option<Vec<usize>>,
     /// The attention readout's layer (one of --layers) [default: the middle one].
@@ -429,12 +429,16 @@ impl UnderstudentOpts {
             UnderstudentKind::Ladder | UnderstudentKind::Auto => self.tier_list().iter().any(|t| matches!(t, UnderstudentKind::Deep | UnderstudentKind::Net)),
             _ => false,
         };
-        ensure!(deep || (self.layers.is_none() && self.attn_layer.is_none() && self.readout.is_none()), "--layers, --attn-layer and --readout only apply to deep, net and a ladder with a deep or net tier");
+        ensure!(deep || (self.layers.is_none() && self.attn_layer.is_none() && self.readout.is_none()), "--layers, --attn-layer, and --readout only apply to deep, net, and a ladder or auto with a deep or net tier");
+        // the layers themselves (an attention layer outside --layers), checked here so `serve` refuses them at startup
+        Featurizer::for_understudent(self.kind(), self.layers.clone(), self.attn_layer, None, 0)?;
         Ok(())
     }
 
+    /// The featurizer. Callers `validate` first, against the full candidate set: `serve`'s auto builds its model-free
+    /// start from a subset of the candidates and holds --layers, --attn-layer, and --readout for the deep and net tiers
+    /// that join later.
     fn featurizer(&self, pair: Option<(String, String)>, hidden: usize) -> Result<Featurizer> {
-        self.validate()?;
         let mut f = Featurizer::for_understudent(self.kind(), self.layers.clone(), self.attn_layer, pair, hidden)?;
         if self.no_chunk && matches!(self.kind(), UnderstudentKind::Deep | UnderstudentKind::Net | UnderstudentKind::Ladder | UnderstudentKind::Auto) {
             f.chunk = false;

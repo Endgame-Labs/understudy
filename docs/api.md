@@ -512,6 +512,17 @@ curl -s http://127.0.0.1:8787/healthz
 ok
 ```
 
+`/healthz` answers `200 ok` while every namespace can learn. A namespace that can never learn (its saved snapshot belongs to a
+different upstream, the flags differ from its snapshot, or the snapshot needs a missing model) makes it a `503`, with a
+plain-text body that names each such namespace's route and model:
+
+```
+unhealthy: 1 namespace(s) cannot learn (route jev model jev-latest); GET /status shows each error
+```
+
+That namespace still forwards every request to its lead. `/healthz` needs no listener key, so the error text is only in
+`/status`.
+
 ```bash
 curl -s http://127.0.0.1:8787/status
 ```
@@ -539,9 +550,10 @@ curl -s http://127.0.0.1:8787/status
 ```
 
 A learner's `state` is `learning`, `graduated`, `demoted`, or `lead_only`. A namespace whose saved snapshot belongs to a
-different upstream shows a clear `error` and forwards everything. `learners` is the string `"busy"` while a refit holds the
-namespace. `understudy status --snapshot DIR` prints each learner's mode, threshold, readout, cross-validated agreement
-and coverage, and audit window from a saved snapshot, without loading the model.
+different upstream, or that cannot be built for another reason, shows a clear `error`, forwards everything, and makes
+`/healthz` a 503. `learners` is the string `"busy"` while a refit holds the namespace. `understudy status --snapshot DIR`
+prints each learner's mode, threshold, readout, cross-validated agreement and coverage, and audit window from a saved
+snapshot, without loading the model.
 
 ## Capture log
 
