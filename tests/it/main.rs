@@ -11,6 +11,7 @@ mod designs;
 mod grouped;
 mod lazy_auto;
 mod merged;
+mod metrics;
 mod pilot;
 mod process;
 mod real_model;

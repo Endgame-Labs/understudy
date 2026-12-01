@@ -85,7 +85,7 @@ Supported leads ([docs/leads](docs/leads/README.md)):
 | `--tenant-header NAME` | Isolates namespaces, learners, and snapshots per header value on a shared route. |
 | `--graduation sequential` | Controls false graduations across repeated refits and competing candidates (opt-in; default is `pointwise`). |
 
-`GET /healthz` and `GET /status` report server health and each question's state (`learning`, `graduated`, `demoted`, or `lead_only`). Before enabling local answers on production traffic, follow the [production pilot](docs/production-pilot.md) (shadow mode on time-ordered traffic, independent labels, per-class error rates, p99 latency, and rollback thresholds) and review [docs/security.md](docs/security.md).
+`GET /healthz` and `GET /status` report server health and each question's state (`learning`, `graduated`, `demoted`, or `lead_only`), and `GET /metrics` exports the counters, per-question coverage, audits, demotions, and latency histograms for Prometheus. Before enabling local answers on production traffic, follow the [production pilot](docs/production-pilot.md) (shadow mode on time-ordered traffic, independent labels, per-class error rates, p99 latency, and rollback thresholds) and review [docs/security.md](docs/security.md).
 
 ## Limitations
 

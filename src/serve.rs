@@ -26,6 +26,7 @@ use crate::lead::Lead;
 use crate::policy::{Policy, PolicyFile};
 use crate::proxy::Proxy;
 use crate::question::{Question, hex};
+use crate::metrics::Routed;
 use crate::understudent::Pred;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, ValueEnum};
@@ -507,6 +508,8 @@ struct Stats {
     /// Requests that could have been answered locally but were forwarded, because the lead had not accepted the caller's
     /// credentials recently.
     local_unverified: AtomicU64,
+    /// Learners that entered the demoted state (`understudy_demotions_total`).
+    demotions: AtomicU64,
 }
 
 /// What the stash lead answers: the upstream's answers for the request being learned, by learner name.
@@ -651,6 +654,9 @@ struct NsCore {
     stash: Arc<Mutex<Map<String, Value>>>,
     /// Jobs queued or being processed.
     pending: AtomicUsize,
+    /// Per-question counters and the learners as of the worker's last job, refit, or upgrade: what `GET /status` and
+    /// `GET /metrics` read, so neither takes `proxy`.
+    metrics: crate::metrics::NsMetrics,
 }
 
 struct Namespace {
@@ -716,6 +722,8 @@ struct Shared {
     policy: RwLock<Option<Arc<Policy>>>,
     policy_file: Mutex<Option<PolicyFile>>,
     policy_error: Mutex<Option<String>>,
+    /// Time to the response of every answered or failed request, by who answered it (`GET /metrics`).
+    latency: crate::metrics::Latency,
 }
 
 /// Most remembered callers; past it, expired entries are dropped, then the oldest.
@@ -890,6 +898,7 @@ impl Shared {
             proxy: Mutex::new(None),
             stash: Arc::new(Mutex::new(Map::new())),
             pending: AtomicUsize::new(0),
+            metrics: crate::metrics::NsMetrics::default(),
         });
         let (tx, rx) = sync_channel(self.cfg.queue);
         let (sh, c) = (self.clone(), core.clone());
@@ -1311,8 +1320,9 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     };
     match (post, path.as_str()) {
         (false, "/status" | "/understudy/status") => return (json_reply(200, serde_json::to_vec_pretty(&status_json(sh)).unwrap(), "local"), None),
+        (false, "/metrics") => return (reply(200, &[("content-type".into(), crate::metrics::CONTENT_TYPE.into())], metrics_text(sh).into_bytes(), "local"), None),
         (true, "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => {}
-        (_, "/healthz" | "/status" | "/understudy/status" | "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), POST /v1/decisions (alias /decisions), GET /healthz and GET /status"), "error"), None),
+        (_, "/healthz" | "/status" | "/understudy/status" | "/metrics" | "/v1/systemone" | "/systemone" | "/v1/decisions" | "/decisions") => return (json_reply(404, error_body("not_found", "understudy serves POST /v1/systemone (alias /systemone), POST /v1/decisions (alias /decisions), GET /healthz, GET /status, and GET /metrics"), "error"), None),
         _ => {
             sh.stats.rejected.fetch_add(1, Relaxed);
             return (json_reply(404, error_body("not_found", "Understudy handles only /v1/systemone and /v1/decisions; this path is not forwarded"), "error"), None);
@@ -1434,9 +1444,11 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                     sh.stats.local.fetch_add(1, Relaxed);
                     sh.stats.race_local.fetch_add(1, Relaxed);
                     let r = raced.take().unwrap();
+                    let took = t0.elapsed();
+                    sh.latency.local.observe(took);
                     entry.insert("routed".into(), json!("local"));
                     entry.insert("status".into(), json!(200));
-                    entry.insert("latency_ms".into(), json!(ms(t0.elapsed())));
+                    entry.insert("latency_ms".into(), json!(ms(took)));
                     entry.insert("local_ms".into(), json!(local_ms));
                     entry.insert("upstream_ms".into(), Value::Null);
                     entry.insert("lead_ms".into(), Value::Null);
@@ -1452,8 +1464,12 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                         shf.active.fetch_sub(1, Relaxed);
                     });
                     let (sh2, dec) = (sh.clone(), route.decisions);
+                    let (route3, model3) = (route.clone(), model.clone());
                     let after = work(sh, Box::new(move || {
                         let sh = sh2;
+                        if let Some(ns) = sh.find_namespace(&route3, &model3) {
+                            count_questions(&sh, &ns.core, &qi, Routed::Local, took);
+                        }
                         entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
                         let qs: Vec<Value> = qi.iter().zip(&preds).map(|(i, p)| {
                             let mut v = json!({"name": i.name, "spec_hash": i.spec_hash, "type": i.qtype, "opaque": false});
@@ -1509,9 +1525,11 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         };
         if let Some((body, preds, served)) = local {
             sh.stats.local.fetch_add(1, Relaxed);
+            let took = t0.elapsed();
+            sh.latency.local.observe(took);
             entry.insert("routed".into(), json!("local"));
             entry.insert("status".into(), json!(200));
-            entry.insert("latency_ms".into(), json!(ms(t0.elapsed())));
+            entry.insert("latency_ms".into(), json!(ms(took)));
             entry.insert("upstream_ms".into(), Value::Null);
             entry.insert("usage".into(), json!({"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}));
             let audit = sh.cfg.audit_rate > 0.0 && sh.rand01() < sh.cfg.audit_rate;
@@ -1519,6 +1537,9 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             let (sh2, route2) = (sh.clone(), route.clone());
             let after = work(sh, Box::new(move || {
                 let sh = sh2;
+                if let Some(ns) = sh.find_namespace(&route2, &model) {
+                    count_questions(&sh, &ns.core, &qi, Routed::Local, took);
+                }
                 entry.insert("state_sha".into(), json!(state_hash(parsed.get("state").unwrap_or(&Value::Null))));
                 let qs: Vec<Value> = qi.iter().zip(&preds).map(|(i, p)| {
                     let mut v = json!({"name": i.name, "spec_hash": i.spec_hash, "type": i.qtype, "opaque": false});
@@ -1549,8 +1570,10 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             (r, ms(t_up.elapsed()))
         }
     };
+    let took = t0.elapsed();
+    sh.latency.lead.observe(took);
     entry.insert("routed".into(), json!("lead"));
-    entry.insert("latency_ms".into(), json!(ms(t0.elapsed())));
+    entry.insert("latency_ms".into(), json!(ms(took)));
     entry.insert("upstream_ms".into(), json!(up_ms));
     if mode == ServeMode::Race {
         entry.insert("lead_ms".into(), json!(up_ms));
@@ -1623,6 +1646,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             sh.log(entry);
             return;
         };
+        count_questions(&sh, &ns.core, &infos, Routed::Lead, took);
         let body = if answered { body } else { vec![] };
         sh.enqueue(&ns, Job { entry, req: parsed, infos, status, body, group, served: None });
     }));
@@ -1916,24 +1940,23 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         .unwrap_or_else(|e| e.into_inner())
         .values()
         .map(|ns| {
-            let learners = match ns.core.proxy.try_lock() {
-                Ok(g) => g
-                    .as_ref()
-                    .map(|p| {
-                        p.understudents
-                            .iter()
-                            .map(|u| {
-                                let mut v = json!({"spec_hash": u.key, "state": u.state(), "examples": u.examples.len(), "type": u.question.qtype});
-                                if let Some(pol) = policy.as_ref() {
-                                    v["policy"] = json!(pol.verdict(&ns.core.model, &u.key).name());
-                                }
-                                v
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .into(),
-                Err(_) => json!("busy"),
-            };
+            // the cached view: never waits for, or reports, a worker holding the namespace
+            let learners: Value = ns
+                .core
+                .metrics
+                .view()
+                .map(|v| {
+                    v.iter()
+                        .map(|u| {
+                            let mut j = json!({"spec_hash": u.spec_hash, "state": u.state, "examples": u.examples, "type": u.qtype});
+                            if let Some(pol) = policy.as_ref() {
+                                j["policy"] = json!(pol.verdict(&ns.core.model, &u.spec_hash).name());
+                            }
+                            j
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .into();
             json!({"namespace": ns.core.key, "route": ns.core.route, "model": ns.core.model, "identity": ns.core.identity, "error": ns.core.error.lock().unwrap_or_else(|e| e.into_inner()).clone(), "pending": ns.core.pending.load(Relaxed), "fit_version": ns.core.fit_version.load(Relaxed), "learners": learners})
         })
         .collect();
@@ -1954,6 +1977,76 @@ fn status_json(sh: &Arc<Shared>) -> Value {
         })),
         "namespaces": nss,
     })
+}
+
+/// `GET /metrics`: the counters of `GET /status`, latency histograms, and each namespace's learners and questions, in the
+/// Prometheus text format. It reads atomics and the namespaces' cached views, never a namespace's learner lock.
+fn metrics_text(sh: &Arc<Shared>) -> String {
+    use crate::metrics::{Exposition, NsSnapshot};
+    let s = &sh.stats;
+    let mut e = Exposition::default();
+    e.family("understudy_info", "gauge", "1, labeled with the version and the mode.");
+    e.sample("understudy_info", &[("version", env!("CARGO_PKG_VERSION")), ("mode", sh.cfg.mode.name())], 1.0);
+    let counters: [(&str, &AtomicU64, &str); 22] = [
+        ("understudy_requests_total", &s.requests, "Requests to POST /v1/systemone and POST /v1/decisions that passed the listener key."),
+        ("understudy_local_total", &s.local, "Requests answered locally."),
+        ("understudy_lead_total", &s.lead, "Requests answered with the lead's response (any status)."),
+        ("understudy_upstream_errors_total", &s.upstream_errors, "Forwarded requests that got no upstream response (answered 502 or 504)."),
+        ("understudy_rejected_total", &s.rejected, "Requests refused before forwarding: an unknown path, an invalid body, or an unknown model."),
+        ("understudy_learn_queued_total", &s.queued, "Learning jobs queued."),
+        ("understudy_learn_dropped_total", &s.dropped, "Learning jobs dropped because a namespace's queue was full."),
+        ("understudy_learned_total", &s.learned, "Lead answers learned from."),
+        ("understudy_learn_errors_total", &s.learn_errors, "Learning jobs that failed."),
+        ("understudy_audits_total", &s.audits, "Background audits of local answers started."),
+        ("understudy_audits_skipped_total", &s.audits_skipped, "Background audits skipped over --max-audits."),
+        ("understudy_race_local_total", &s.race_local, "race: requests answered locally before the lead."),
+        ("understudy_race_lead_total", &s.race_lead, "race: requests answered with the lead's response."),
+        ("understudy_race_capped_total", &s.race_capped, "race: requests past --race-max-inflight, handled as in serve."),
+        ("understudy_local_busy_total", &s.local_busy, "Requests forwarded because the namespace was held past --local-wait-ms."),
+        ("understudy_namespaces_refused_total", &s.ns_refused, "Requests kept forward-only by --max-namespaces."),
+        ("understudy_learners_refused_total", &s.learners_refused, "Question specs not learned because of --max-learners."),
+        ("understudy_post_dropped_total", &s.post_dropped, "Post-response work (capture lines, learning jobs, audits) dropped because its queue was full."),
+        ("understudy_response_too_large_total", &s.response_too_large, "Upstream responses over --max-response-mib (answered 502)."),
+        ("understudy_unauthorized_total", &s.unauthorized, "Requests without the listener key (answered 401)."),
+        ("understudy_local_unverified_total", &s.local_unverified, "Requests that could have been answered locally but were forwarded: the lead had not accepted the caller recently."),
+        ("understudy_policy_forwarded_total", &s.policy_forwarded, "Requests forwarded because --question-policy does not let one of their questions be answered locally."),
+        ("understudy_demotions_total", &s.demotions, "Learners that entered the demoted state."),
+    ];
+    for (name, c, help) in counters {
+        e.family(name, "counter", help);
+        e.sample(name, &[], c.load(Relaxed) as f64);
+    }
+    let nss: Vec<Arc<Namespace>> = {
+        let mut v: Vec<Arc<Namespace>> = sh.nss.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        v.sort_by(|a, b| a.core.key.cmp(&b.core.key));
+        v
+    };
+    for (name, v, help) in [
+        ("understudy_race_inflight", sh.race_inflight.load(Relaxed), "race: lead calls in flight."),
+        ("understudy_audits_inflight", sh.audits_inflight.load(Relaxed), "Background audit calls in flight."),
+        ("understudy_namespaces", nss.len(), "Namespaces (route, model, upstream, and tenant) with learners."),
+    ] {
+        e.family(name, "gauge", help);
+        e.sample(name, &[], v as f64);
+    }
+    e.family("understudy_request_duration_seconds", "histogram", "Time to the response, by who answered (lead includes upstream errors).");
+    for r in [Routed::Local, Routed::Lead] {
+        e.histogram("understudy_request_duration_seconds", &[("routed", r.name())], sh.latency.get(r));
+    }
+    let snaps: Vec<NsSnapshot> = nss
+        .iter()
+        .map(|ns| NsSnapshot {
+            route: &ns.core.route,
+            model: &ns.core.model,
+            tenant: ns.core.identity["tenant"].as_str().unwrap_or(""),
+            error: ns.core.error.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+            pending: ns.core.pending.load(Relaxed) as u64,
+            fit_version: ns.core.fit_version.load(Relaxed),
+            metrics: &ns.core.metrics,
+        })
+        .collect();
+    crate::metrics::render_namespaces(&mut e, &snaps);
+    e.finish()
 }
 
 // ---- the learning worker -------------------------------------------------------------------------------------
@@ -1985,6 +2078,7 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
             p.settings.audit_rate = 1.0;
             // refits run off the lock (see `refit_off_lock`), so local answers keep coming from the current fits
             p.defer_refits = true;
+            refresh_view(&sh, &core, &p);
             *core.proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             u
         }
@@ -2034,6 +2128,7 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
                         (e, p.take_refits())
                     }));
                     p.no_audit = false;
+                    refresh_view(&sh, &core, p);
                     r
                 };
                 match out {
@@ -2060,6 +2155,7 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
                     let mut g = core.proxy.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(p) = g.as_mut() {
                         upgrade(&sh, &core, p, &mut dirty);
+                        refresh_view(&sh, &core, p);
                     }
                 }
                 save(&mut dirty, &mut since_save)
@@ -2097,6 +2193,38 @@ fn refit_off_lock(sh: &Shared, core: &NsCore, jobs: Vec<crate::proxy::RefitJob>,
         })
         .collect();
     note_refits(core, p, &refits, entry);
+    refresh_view(sh, core, p);
+}
+
+/// A question's type as the wire names it (`noul`, `choice`, `score`).
+fn qtype_name(q: &Question) -> String {
+    json!(q.qtype).as_str().unwrap_or("?").to_string()
+}
+
+/// Cache the namespace's learners (spec hash, state, examples, type) for `GET /status` and `GET /metrics`, and count
+/// the learners that entered the demoted state since the last refresh. Called with the namespace held, after each job,
+/// refit, and upgrade.
+fn refresh_view(sh: &Shared, core: &NsCore, p: &Proxy) {
+    let view = p.understudents.iter().map(|u| crate::metrics::LearnerView { spec_hash: u.key.clone(), state: u.state(), examples: u.examples.len(), qtype: qtype_name(&u.question) }).collect();
+    let demoted = core.metrics.set_view(view, sh.cfg.max_learners);
+    sh.stats.demotions.fetch_add(demoted, Relaxed);
+}
+
+/// Count a request under each question it carried (once per spec, however many names it used) in its namespace: who
+/// answered it and how long it took. Opaque questions are not counted; a namespace tracks at most `--max-learners`.
+fn count_questions(sh: &Shared, core: &NsCore, infos: &[QInfo], routed: Routed, took: Duration) {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for i in infos.iter().filter(|i| i.question.is_some()) {
+        if !seen.insert(&i.spec_hash) {
+            continue;
+        }
+        let Some(q) = core.metrics.question(&i.spec_hash, &i.name, &i.qtype, sh.cfg.max_learners) else { continue };
+        match routed {
+            Routed::Local => q.local.fetch_add(1, Relaxed),
+            Routed::Lead => q.lead.fetch_add(1, Relaxed),
+        };
+        q.latency.get(routed).observe(took);
+    }
 }
 
 /// Record installed refits: bump the fit versions (so audits of answers from the old fits are stale), and report them in
@@ -2188,6 +2316,14 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
             } else {
                 json!(false)
             };
+            if let Some(q) = core.metrics.question(&sq.spec_hash, "", &qtype_name(&p.understudents[si].question), sh.cfg.max_learners) {
+                let c = match counted {
+                    Value::Bool(true) if sq.label == lab => &q.audits_agree,
+                    Value::Bool(true) => &q.audits_disagree,
+                    _ => &q.audits_not_counted,
+                };
+                c.fetch_add(1, Relaxed);
+            }
             served_audit.insert(si, (sq.label, sq.fit_version, counted));
         }
         // the audits above are the served ones; the proxy must not also audit the learner as it is now
@@ -2311,6 +2447,7 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
         policy: RwLock::new(None),
         policy_file: Mutex::new(None),
         policy_error: Mutex::new(None),
+        latency: crate::metrics::Latency::default(),
     });
     if let Some(path) = shared.cfg.question_policy.clone() {
         let mut f = PolicyFile::new(&path, shared.cfg.require_approval);
@@ -2358,8 +2495,8 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
 
 impl Server {
     /// Reload what can change without a restart; `run` calls it on `SIGHUP`. Each action reports its own failure on
-    /// stderr and keeps its previous state, so one failure neither stops the others nor the server. Today: reopen the
-    /// capture log at its path (for an external tool that renamed it, such as logrotate).
+    /// stderr and keeps its previous state, so one failure neither stops the others nor the server. It reopens the
+    /// capture log at its path (for an external tool that renamed it, such as logrotate) and re-reads `--question-policy`.
     pub fn reload(&self) {
         if let Some(log) = &self.shared.log {
             match log.reopen() {
@@ -2367,11 +2504,18 @@ impl Server {
                 Err(e) => eprintln!("understudy serve: reopening the capture log {}: {e}; still writing to the open file", log.path().display()),
             }
         }
+        // `--question-policy`: re-read now (an error is logged and keeps the rules in force)
+        let _ = self.shared.reload_policy();
     }
 
     /// Counters and namespaces, as `GET /status` returns them.
     pub fn status(&self) -> Value {
         status_json(&self.shared)
+    }
+
+    /// The Prometheus text `GET /metrics` returns.
+    pub fn metrics(&self) -> String {
+        metrics_text(&self.shared)
     }
 
     /// Whether every queued learning job has been processed.
@@ -2459,7 +2603,7 @@ pub fn run(cfg: ServeConfig) -> Result<()> {
     let (mode, keyed) = (cfg.mode, cfg.listener_key.is_some());
     let routes: Vec<String> = cfg.routes.iter().map(|r| format!("{} -> {}{}{}", r.pattern, r.url, if r.chat.is_some() { " (chat)" } else if r.clef.is_some() { " (clef)" } else { "" }, if r.bearer.is_some() { " (bearer)" } else { "" })).collect();
     let srv = start(cfg)?;
-    eprintln!("understudy serve: {} mode on http://{} (POST /v1/systemone, POST /v1/decisions, GET /status, GET /healthz)", mode.name(), srv.addr);
+    eprintln!("understudy serve: {} mode on http://{} (POST /v1/systemone, POST /v1/decisions, GET /status, GET /metrics, GET /healthz)", mode.name(), srv.addr);
     for r in routes {
         eprintln!("understudy serve:   {r}");
     }

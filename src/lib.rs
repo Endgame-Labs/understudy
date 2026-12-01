@@ -16,6 +16,7 @@ pub mod encoder;
 pub mod shape;
 pub mod linear;
 pub mod memo;
+pub mod metrics;
 pub mod modelfetch;
 pub mod netdesign;
 pub mod keywords;

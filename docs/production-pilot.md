@@ -445,7 +445,7 @@ load balancer can send the share back to the shadow instance, or call the lead d
 ### Per-question rollback
 
 `--question-policy FILE` controls local answers per question, by the `spec_hash` that `/status` and the capture log show,
-and is re-read within a second of the file changing, without a restart:
+and is re-read within a second of the file changing (or at once on `SIGHUP`), without a restart:
 
 ```text
 # policy.txt: approve|forward [MODEL] SPEC_HASH
@@ -468,28 +468,51 @@ Rehearse the rollback during the canary, and time it.
 
 ## Monitoring
 
-### Status counters
+### Status counters and metrics
 
 ```bash
 curl -s -H "X-Understudy-Key: $UNDERSTUDY_KEY" http://127.0.0.1:8787/status
+curl -s -H "X-Understudy-Key: $UNDERSTUDY_KEY" http://127.0.0.1:8787/metrics
 ```
 
-The counters count since the process started.
+`GET /status` is JSON for a person; `GET /metrics` is the same counters in the Prometheus text format, with latency
+histograms and series per question, for a scraper and alerts ([metrics](api.md#metrics)). Neither waits for a namespace's
+worker. The counters count since the process started; a restart resets them, which `rate()` and `increase()` handle.
 
-| field | what to watch |
-|---|---|
-| `requests`, `local`, `lead` | `local / requests` is the coverage; a sudden fall means demotions, novel states, or a namespace error |
-| `audits`, `audits_skipped` | background audits of local answers; skipped ones (over `--max-audits`) slow demotion down |
-| `race_local`, `race_lead`, `race_capped` | in `race`, who answered first; capped requests behaved as in `serve` |
-| `local_unverified`, `unauthorized` | callers forwarded because the lead has not accepted them recently; requests refused for a missing listener key |
-| `local_busy` | requests forwarded because the namespace's worker held it past `--local-wait-ms` (rare: refits and saves do not hold it) |
-| `policy_forwarded`, `question_policy.reload_error` | requests forwarded by `--question-policy`, and a policy file that failed to load |
-| `learn_dropped`, `post_dropped`, `learn_errors` | lost training examples, capture lines, or audits; a growing count means the queues cannot keep up |
-| `upstream_errors`, `response_too_large`, `rejected` | lead failures, passed through to callers, and requests Understudy refused (an unknown path, an invalid body, or an unknown model) |
-| `namespaces_refused`, `learners_refused` | traffic past `--max-namespaces` or `--max-learners`, forwarded and never learned |
-| `namespaces[].error` | a snapshot that was refused (another upstream, or different learning flags); that namespace forwards everything |
-| `namespaces[].learners[].state` | `learning`, `graduated`, `demoted`, or `lead_only` per question (`spec_hash`) |
-| `namespaces[].learners[].policy` | with `--question-policy`: `approved`, `forward`, `auto`, or `unapproved` per question |
+| signal | `/status` field | metric | what to watch |
+|---|---|---|---|
+| coverage | `requests`, `local`, `lead` | `understudy_requests_total`, `understudy_local_total`, `understudy_lead_total`; per question `understudy_question_requests_total{routed}` | `local / requests` is the coverage; a sudden fall means demotions, novel states, or a namespace error |
+| latency | (capture log) | `understudy_request_duration_seconds{routed}`; per question `understudy_question_request_duration_seconds{routed}` | p50 and p99 of local and lead answers against the [latency](#latency) budget |
+| audits | `audits`, `audits_skipped` | `understudy_audits_total`, `understudy_audits_skipped_total`; per question `understudy_question_audits_total{result}` | background audits of local answers; `result="disagree"` over `agree` plus `disagree` is the audited disagreement rate; skipped ones (over `--max-audits`) slow demotion down |
+| demotions | `namespaces[].learners[].state` | `understudy_demotions_total`, `understudy_question_demotions_total` | each demotion; repeated demotions of one question send it to rollback |
+| learner state | `namespaces[].learners[].state` | `understudy_learners{state}`, `understudy_question_state{state}` | `learning`, `graduated`, `demoted`, or `lead_only` per question (`spec_hash`, the `question` label) |
+| race | `race_local`, `race_lead`, `race_capped` | `understudy_race_local_total`, `understudy_race_lead_total`, `understudy_race_capped_total` | in `race`, who answered first; capped requests behaved as in `serve` |
+| callers | `local_unverified`, `unauthorized` | `understudy_local_unverified_total`, `understudy_unauthorized_total` | callers forwarded because the lead has not accepted them recently; requests refused for a missing listener key |
+| contention | `local_busy` | `understudy_local_busy_total` | requests forwarded because the namespace's worker held it past `--local-wait-ms` (rare: refits and saves do not hold it) |
+| question policy | `policy_forwarded`, `question_policy.reload_error`, `namespaces[].learners[].policy` | `understudy_policy_forwarded_total` | requests forwarded by `--question-policy`, a policy file that failed to load, and each question's `approved`, `forward`, `auto`, or `unapproved` |
+| lost work | `learn_dropped`, `post_dropped`, `learn_errors` | `understudy_learn_dropped_total`, `understudy_post_dropped_total`, `understudy_learn_errors_total` | lost training examples, capture lines, or audits; a growing count means the queues cannot keep up |
+| lead and input errors | `upstream_errors`, `response_too_large`, `rejected` | `understudy_upstream_errors_total`, `understudy_response_too_large_total`, `understudy_rejected_total` | lead failures, passed through to callers, and requests Understudy refused (an unknown path, an invalid body, or an unknown model) |
+| caps | `namespaces_refused`, `learners_refused` | `understudy_namespaces_refused_total`, `understudy_learners_refused_total` | traffic past `--max-namespaces` or `--max-learners`, forwarded and never learned |
+| namespace errors | `namespaces[].error` | `understudy_namespace_error` | a snapshot that was refused (another upstream, or different learning flags); that namespace forwards everything |
+| learning backlog | `namespaces[].pending` | `understudy_namespace_pending` | jobs queued in a namespace; one that stays near `--queue` is about to drop |
+
+Example alert expressions:
+
+```promql
+# coverage of each question over the last hour
+sum by (route, model, question) (rate(understudy_question_requests_total{routed="local"}[1h]))
+  / sum by (route, model, question) (rate(understudy_question_requests_total[1h]))
+
+# audited disagreement of each question over the last day
+sum by (route, model, question) (increase(understudy_question_audits_total{result="disagree"}[1d]))
+  / sum by (route, model, question) (increase(understudy_question_audits_total{result=~"agree|disagree"}[1d]))
+
+# any demotion in the last 15 minutes
+increase(understudy_demotions_total[15m]) > 0
+
+# p99 latency of local and lead answers
+histogram_quantile(0.99, sum by (le, routed) (rate(understudy_request_duration_seconds_bucket[5m])))
+```
 
 `understudy status --snapshot snapshots/<namespace>` prints each question's mode, threshold, cross-validated agreement and
 coverage, and its audit window (`audits.n`, `audits.agreement`) from the saved snapshot.

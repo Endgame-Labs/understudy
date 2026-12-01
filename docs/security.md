@@ -80,7 +80,8 @@ snapshots: a snapshot is a copy of your traffic.
 ## Listener
 
 - `serve` binds `127.0.0.1:8787` by default (`--bind`). Without a listener key it has **no authentication**: anyone who can
-  reach the port can send requests through it, with the route's lead key when the route has one, and can read `/status`.
+  reach the port can send requests through it, with the route's lead key when the route has one, and can read `/status`
+  and `/metrics`.
   `serve` prints a warning when it listens on a non-loopback address without a key.
 - `--require-key-env VAR` requires a listener key on every request except `GET /healthz`: the value of the environment
   variable `VAR`, sent as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`. A request without it gets a 401 and reaches

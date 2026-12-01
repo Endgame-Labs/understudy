@@ -705,7 +705,7 @@ it learns from every forward and keeps auditing after graduation. Its state is a
 
 `understudy serve [--bind 127.0.0.1:8787] [--mode forward|shadow|serve|race] [--snapshot-dir DIR | --no-snapshots]
 [--capture FILE | --no-capture] [--capture-bodies] [--capture-max-mib N [--capture-keep K]] [--lead-url URL] [--no-model-download] [route flags] [understudent flags as judge]`
-is a `POST /v1/systemone` server (alias `POST /systemone`; also `GET /healthz` and `GET /status`) that a System One caller
+is a `POST /v1/systemone` server (alias `POST /systemone`; also `GET /healthz`, `GET /status`, and `GET /metrics`) that a System One caller
 points at with only a base-URL change, and a `POST /v1/decisions` server (alias `POST /decisions`) for the callers of an
 OpenAI Decisions route. Its decisions are non-streaming JSON; any other path gets a 404 ("Understudy handles only
 /v1/systemone and /v1/decisions; this path is not forwarded") and nothing is forwarded.
@@ -733,6 +733,29 @@ model on disk), the options are held for the deep and net tiers and the model-fr
 forwarding every request and makes it a `503` with a `text/plain` body naming the route and model of each such
 namespace: `unhealthy: 1 namespace(s) cannot learn (route R model M); GET /status shows each error`. The error text
 itself is only in `GET /status` (`namespaces[].error`), which the listener key guards.
+
+**Status and metrics.** `GET /status` and `GET /metrics` (both behind the listener key) read atomic counters and each
+namespace's cached learner view (`NsCore::metrics`, `src/metrics.rs`), which the worker replaces, with the namespace held,
+after the proxy is built and after every job, installed refit, and upgrade. Neither takes a namespace's learner lock, so
+neither waits for a worker, and `/status`'s `namespaces[].learners` is that view (`null` until the learners are built; it is
+never `"busy"`). A learner that the new view shows `demoted` and the previous view showed in another state counts one
+demotion (`understudy_demotions_total`, and per question). `GET /metrics` is the Prometheus text exposition format 0.0.4
+(`text/plain; version=0.0.4; charset=utf-8`), rendered without a dependency: one `# HELP` and `# TYPE` per family, label
+values escaped (`\\`, `\"`, `\n`), counters named `*_total`, and histograms with cumulative `_bucket` samples ending in
+`le="+Inf"`, `_sum` (seconds), and `_count` (equal to the `+Inf` bucket). It exports every counter of `/status` as
+`understudy_<field>_total` (`learn_queued` as `understudy_learn_queued_total`, `namespaces_refused` as
+`understudy_namespaces_refused_total`), `understudy_demotions_total`, the gauges `understudy_race_inflight`,
+`understudy_audits_inflight`, and `understudy_namespaces`, `understudy_info{version,mode}`, and the histogram
+`understudy_request_duration_seconds{routed}` (fixed buckets 0.0005 to 60 s; each request is observed on its request
+thread with the time to its response). Per namespace (labels `route`, `model`, `tenant`: the tenant hash, empty without
+one): `understudy_namespace_error`, `understudy_namespace_pending`, `understudy_namespace_fit_version`, and
+`understudy_learners{state}` for each of `learning`, `graduated`, `demoted`, and `lead_only`. Per question (`question` is the
+spec hash): `understudy_question_info{name,type}` (the first submitted name), `understudy_question_state{state}` (one-hot),
+`understudy_question_examples`, `understudy_question_requests_total{routed}`, `understudy_question_audits_total{result}`
+(`agree`, `disagree`, or `not_counted` for a background audit of a local answer), `understudy_question_demotions_total`, and
+the histogram `understudy_question_request_duration_seconds{routed}`. A request counts once per distinct spec it carries,
+on the helper thread that writes its capture line; opaque questions are not counted, and a namespace tracks at most
+`--max-learners` questions, so the series are bounded by `--max-namespaces` x `--max-learners`.
 
 **Upstreams.** A request is routed by its `model`. The routes are the leads of the lead config file (each with a `route`, else
 its `model`, as the pattern: exact, or a prefix ending in `*`), plus `--route MODEL=URL` (System One) and
@@ -862,7 +885,8 @@ An `auto` question's first refit after the encoder designs join still encodes it
 stops accepting, then waits (up to 30 s) for outstanding race lead calls and audits, so a late lead answer is still
 recorded as an audit and a training example; anything still running after that is logged as abandoned. The queued learning
 jobs are then processed and every namespace is saved. `SIGHUP` calls `Server::reload` and keeps serving: it reopens the
-capture log at its path (a reopen that fails keeps the open file and says so on stderr); during a shutdown it is ignored.
+capture log at its path (a reopen that fails keeps the open file and says so on stderr) and re-reads `--question-policy`;
+during a shutdown it is ignored.
 
 **Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration,
 plus, with `--tenant-header NAME`, a 16-hex hash of the request's value of that header (requests without it share the

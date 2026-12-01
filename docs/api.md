@@ -1,6 +1,7 @@
 # API
 
-`understudy serve` is a `POST /v1/systemone` server (alias `POST /systemone`, plus `GET /healthz` and `GET /status`). A
+`understudy serve` is a `POST /v1/systemone` server (alias `POST /systemone`, plus `GET /healthz`, `GET /status`, and
+`GET /metrics`). A
 System One caller switches to it by changing only its base URL. In front of an OpenAI Decisions lead it also takes
 `POST /v1/decisions` (alias `/decisions`) in the Decisions shape ([Decisions lead adapter](#decisions-lead-adapter)). It speaks HTTP/1.1 and is meant for a local client on loopback
 (no TLS). Any other path gets a 404; nothing is forwarded.
@@ -15,6 +16,7 @@ System One caller switches to it by changing only its base URL. In front of an O
 - [Errors are passed through](#error-passthrough)
 - [Modes and serve options](#modes-and-serve-options)
 - [Health and status](#health-and-status)
+- [Metrics](#metrics)
 - [The capture log](#capture-log)
 - [Limits](#limits)
 
@@ -507,7 +509,7 @@ request where some questions were answered: it is a 200 whose `errors` object li
 | 502, `upstream_response_too_large` | the upstream response was over `--max-response-mib` (default 256); never truncated |
 | 400, `invalid_request` | the body is not a JSON object with a string `model`, a Decisions request went to a System One route (or a System One request to a Decisions route), the `--tenant-header` header appears more than once, or it is missing under `--require-tenant` |
 | 400, `unknown_model` | no route matches the model |
-| 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `POST /v1/decisions` (alias `/decisions`), `GET /healthz`, and `GET /status`; nothing is forwarded |
+| 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `POST /v1/decisions` (alias `/decisions`), `GET /healthz`, `GET /status`, and `GET /metrics`; nothing is forwarded |
 | 400/408/413/431/501/505, `bad_request` | the request's own HTTP framing was refused (see [limits](#limits)) |
 | 503, `too_many_connections` | over `--max-conns`; carries `Retry-After: 1` |
 
@@ -563,13 +565,13 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--prefer-fast EPS` | off | `--understudent auto`: serve the cheapest graduating candidate (by a deterministic cost model) whose coverage is within EPS of the best ([auto](understudents/auto.md#prefer-fast)) |
 | `--local-wait-ms` | 5 | how long a request waits for a busy namespace before it is forwarded |
 | `--queue` | 1024 | learning queue per namespace; when full jobs are dropped and counted |
-| `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`; `SIGHUP` reopens the capture log instead) |
+| `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`; `SIGHUP` reopens the capture log and re-reads `--question-policy` instead) |
 | `--timeout-secs` | 120 | upstream request timeout |
 | `--max-conns` | 512 | concurrent connections (a thread each); more get a 503 |
 | `--max-body-mib` | 64 | largest request body |
 | `--max-response-mib` | 256 | largest upstream response relayed |
 | `--max-namespaces` | 16 | namespaces (a worker and snapshot each); beyond it forward-only |
-| `--max-learners` | 256 | learners per namespace; beyond it a new spec is forwarded and never learned |
+| `--max-learners` | 256 | learners per namespace; beyond it a new spec is forwarded and never learned (it also bounds the per-question series of [`GET /metrics`](#metrics)) |
 | `--read-deadline-secs` | 60 | total time to receive one request |
 | `--write-timeout-secs` | 30 | total time for the client to take a response |
 | `--require-key-env VAR` | off | require the listener key in `$VAR` on every request but `GET /healthz`, as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`; others get a 401 ([security](security.md#listener)) |
@@ -631,9 +633,72 @@ curl -s http://127.0.0.1:8787/status
 
 A learner's `state` is `learning`, `graduated`, `demoted`, or `lead_only`. A namespace whose saved snapshot belongs to a
 different upstream, or that cannot be built for another reason, shows a clear `error`, forwards everything, and makes
-`/healthz` a 503. `learners` is the string `"busy"` while the namespace's worker holds it (learning one answer, or swapping
-a refit's fits in). `understudy status --snapshot DIR` prints each learner's mode, threshold, readout, cross-validated
+`/healthz` a 503. `learners` is the namespace's learners as of its worker's last job, refit, or upgrade, cached so that
+`/status` never waits for the worker (it is `null` until the namespace's learners are built, for example while a snapshot
+loads). Before v0.4.0 it was the string `"busy"` while the worker held the namespace. `understudy status --snapshot DIR` prints each learner's mode, threshold, readout, cross-validated
 agreement and coverage, and audit window from a saved snapshot, without loading the model.
+
+## Metrics
+
+`GET /metrics` serves the same counters as `/status`, plus latency histograms and per-question series, in the Prometheus
+text exposition format (`Content-Type: text/plain; version=0.0.4; charset=utf-8`). Like `/status`, it needs the listener key
+when `--require-key-env` is set; give the scraper the key as a bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: understudy
+    authorization:
+      credentials_file: /etc/prometheus/understudy-key
+    static_configs:
+      - targets: ["127.0.0.1:8787"]
+```
+
+The page is rendered from atomic counters and each namespace's cached learner view. It never takes a namespace's learner
+lock, so a scrape neither waits for a refit nor slows a request, and it never drops a namespace that is busy.
+
+| metric | type | labels | meaning |
+|---|---|---|---|
+| `understudy_info` | gauge | `version`, `mode` | 1 |
+| `understudy_requests_total`, `understudy_local_total`, `understudy_lead_total` | counter | | `requests`, `local`, and `lead` of `/status` |
+| `understudy_upstream_errors_total`, `understudy_rejected_total`, `understudy_response_too_large_total`, `understudy_unauthorized_total` | counter | | as in `/status` |
+| `understudy_learn_queued_total`, `understudy_learned_total`, `understudy_learn_dropped_total`, `understudy_learn_errors_total`, `understudy_post_dropped_total` | counter | | `learn_queued`, `learned`, `learn_dropped`, `learn_errors`, and `post_dropped` |
+| `understudy_audits_total`, `understudy_audits_skipped_total` | counter | | background audits started and skipped (`--max-audits`) |
+| `understudy_race_local_total`, `understudy_race_lead_total`, `understudy_race_capped_total` | counter | | `race` mode |
+| `understudy_local_busy_total`, `understudy_local_unverified_total`, `understudy_namespaces_refused_total`, `understudy_learners_refused_total` | counter | | as in `/status` |
+| `understudy_demotions_total` | counter | | learners that entered `demoted` |
+| `understudy_race_inflight`, `understudy_audits_inflight`, `understudy_namespaces` | gauge | | lead calls and audits in flight; namespaces |
+| `understudy_request_duration_seconds` | histogram | `routed` | time to the response of every request answered `local` or by the `lead` (upstream errors included) |
+| `understudy_namespace_error`, `understudy_namespace_pending`, `understudy_namespace_fit_version` | gauge | ns | 1 when the namespace cannot learn; queued jobs; `fit_version` |
+| `understudy_learners` | gauge | ns, `state` | learners per state (`learning`, `graduated`, `demoted`, `lead_only`) |
+| `understudy_question_info` | gauge | ns, `question`, `name`, `type` | 1 per question: the name it was first submitted under, and its type |
+| `understudy_question_state` | gauge | ns, `question`, `state` | 1 for the learner's current state, 0 for the other three |
+| `understudy_question_examples` | gauge | ns, `question` | examples the learner holds |
+| `understudy_question_requests_total` | counter | ns, `question`, `routed` | requests that carried the question, by who answered (`local`, `lead`) |
+| `understudy_question_audits_total` | counter | ns, `question`, `result` | background audits of local answers: `agree` and `disagree` entered the demotion window; `not_counted` did not (the fit changed after serving) |
+| `understudy_question_demotions_total` | counter | ns, `question` | times the learner entered `demoted` |
+| `understudy_question_request_duration_seconds` | histogram | ns, `question`, `routed` | time to the response of the requests that carried the question |
+
+"ns" is the namespace labels `route`, `model`, and `tenant`. `tenant` is the 16-hex hash of the `--tenant-header` value
+(the value itself is never exported), and empty without one. `question` is the question's spec hash, as in `/status` and the
+capture log. The histograms' buckets are 0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, and 500 ms, and 1, 2.5, 5, 10, 30, and 60 s.
+A request with several questions counts once under each, with its whole latency. Coverage per question is
+`understudy_question_requests_total{routed="local"}` over the sum of both `routed` values:
+
+```promql
+sum by (route, model, question) (rate(understudy_question_requests_total{routed="local"}[1h]))
+  / sum by (route, model, question) (rate(understudy_question_requests_total[1h]))
+histogram_quantile(0.99, sum by (le, routed) (rate(understudy_request_duration_seconds_bucket[5m])))
+```
+
+Per-question counters are recorded after the response goes out, with the capture line: a request whose post-response work
+was dropped (`understudy_post_dropped_total`) is in the totals but not under its questions. Opaque questions (a type the
+learners do not parse) have no series. The question and learner families are per namespace and bounded:
+a namespace tracks at most `--max-learners` questions, and there are at most `--max-namespaces` namespaces (with
+`--tenant-header`, one per tenant, route, and model), so the per-question series number at most
+`--max-namespaces` x `--max-learners` x 50 (38 of them histogram series). At the defaults (16 and 256) that is about
+205,000; lower both on a deployment with many tenants or questions. `understudy_question_state` and
+`understudy_question_examples` cover the learners in the cached view; the other question families cover the questions seen
+in requests or audits.
 
 ## Capture log
 

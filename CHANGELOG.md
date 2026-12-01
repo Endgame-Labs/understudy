@@ -24,9 +24,15 @@ The release steps are in [RELEASING.md](RELEASING.md).
   `FILE.1`, and so on), and `--capture-keep K` (default 5) bounds the rotated segments. `SIGHUP` reopens the capture log at
   its path, for logrotate's rename-then-HUP rotation. Records are never split or lost at a rollover, and every segment is
   `0600`. (#42)
+- `GET /metrics`: the counters of `GET /status`, a demotion count, latency histograms of local and lead answers, and per
+  question (spec hash) its requests by who answered, background audits by result, demotions, learner state, examples, and
+  latency, in the Prometheus text format. It needs the listener key like `GET /status`, never takes a namespace's learner
+  lock, and its per-question series are bounded by `--max-namespaces` and `--max-learners`. (#50)
 
 ### Changed
 
+- `GET /status` reports each namespace's learners from a view the worker caches after every job, refit, and upgrade, so it
+  never waits for the worker and `learners` is never the string `"busy"`; the JSON shape is otherwise unchanged. (#50)
 - `serve` computes a refit and writes a snapshot without holding the namespace: it copies the examples (or the state to
   save) under the lock, fits and cross-validates (or writes the files) without it, and takes the lock again only to swap
   the new fits in. Requests no longer wait out a refit and fall back to the lead. On the demo's traffic at 100 requests per
