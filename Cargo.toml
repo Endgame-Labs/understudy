@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/endgame-labs/understudy"
-homepage = "https://github.com/endgame-labs/understudy"
 description = "A drop-in, CPU-only proxy for System One decision models that learns per-question understudents from the lead's answers"
 
 [lib]

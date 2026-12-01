@@ -146,7 +146,7 @@ fn calibrated_abstention_through_the_proxy_is_deterministic_and_certified() {
     let (mut s, si) = mk(Abstain::Single);
     let (mut c1, _) = mk(Abstain::Calibrated);
     let (mut c2, _) = mk(Abstain::Calibrated);
-    let (_, single) = run(&mut s, &lines);
+    run(&mut s, &lines);
     let (_, cal1) = run(&mut c1, &lines);
     let (_, cal2) = run(&mut c2, &lines);
     assert_eq!(strip(&cal1), strip(&cal2));

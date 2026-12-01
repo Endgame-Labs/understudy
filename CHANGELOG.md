@@ -6,6 +6,11 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The build has no warnings: `package.homepage` (the same URL as `repository`, which the Homebrew formula and `.deb` use
+  instead) is gone, and an unused variable in a test is removed. (#31)
+
 ## [0.1.1] - 2026-12-01
 
 v0.1.0 was tagged, but its release workflow failed before it built anything, so v0.1.0 was never published. This release
