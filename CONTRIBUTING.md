@@ -19,7 +19,9 @@ cargo test --release
 (cd bench && go vet ./... && go test ./...)
 ```
 
-Both suites must pass before a change is merged. The integration tests are one crate, `tests/it/`, with a module per area,
+Both suites must pass before a change is merged. CI also checks the build at the declared minimum Rust version, runs the
+Rust tests on macOS, fails on any compiler warning, and runs `scripts/smoke`, which tries the documented commands from a
+clean directory with no network, credentials, or model. The integration tests are one crate, `tests/it/`, with a module per area,
 so one binary is built and linked; `cargo test --release --test it serve::` runs one area. From a clean `target/`, the
 Rust suite takes about 3.5 minutes on 8 cores. Replay benchmarks over the synthetic datasets in `data/` need no lead
 calls; see [docs/examples.md](docs/examples.md).

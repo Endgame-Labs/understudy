@@ -6,6 +6,13 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- CI checks the build at the declared minimum Rust version (`cargo check --locked --all-targets`), runs the Rust tests on
+  macOS, fails on compiler warnings, and runs `scripts/smoke`: the documented version check, model-free replay, in-memory
+  shadow trial with a clean `SIGTERM` exit, and container entrypoint, from a clean directory with no network or model.
+  (#14, #27, #31)
+
 ### Changed
 
 - The integration tests are one crate, `tests/it/`, with a module per former file. One test binary is linked instead of

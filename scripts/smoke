@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Smoke-test the documented commands from a clean directory, with no network, credentials, or model:
+#   - `understudy --version` matches Cargo.toml
+#   - the model-free replay benchmark from docs/examples.md, written outside the checkout
+#   - `understudy serve` in shadow mode with --no-capture --no-snapshots (docs/security.md), against an unreachable lead:
+#     /healthz answers, a request is a 502 tagged `x-understudy: error`, nothing is written, and SIGTERM exits 0
+#   - the container entrypoint's argument handling, with a stand-in binary
+# Usage: scripts/smoke (after `cargo build --release` and `cd bench && go build -o ../target/understudy-bench .`)
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+bin="$root/target/release/understudy"
+bench="$root/target/understudy-bench"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export HF_HOME="$work/hf" # an empty model cache: nothing below may need the checkpoint
+
+step() { echo "smoke: $*"; }
+
+step "version"
+want=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n1)
+got=$("$bin" --version)
+[ "$got" = "understudy $want" ] || { echo "version: got '$got', want 'understudy $want'" >&2; exit 1; }
+
+step "model-free replay (docs/examples.md)"
+"$bench" --root "$root" --runs-dir "$work/runs" run --run smoke --lead rune \
+  --datasets tool_failed,output_kind --systems understudent:keywords,understudent:shape,understudent:memo >/dev/null
+"$bench" --root "$root" --runs-dir "$work/runs" report --run smoke >/dev/null
+[ -s "$work/runs/smoke/REPORT.md" ] || { echo "no REPORT.md" >&2; exit 1; }
+
+step "serve: in-memory shadow trial, then SIGTERM"
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+"$bin" serve --mode shadow --no-capture --no-snapshots --no-default-routes --no-model-download \
+  --bind "127.0.0.1:$port" --lead-url http://127.0.0.1:9/v1/systemone 2>"$work/serve.log" &
+pid=$!
+for _ in $(seq 100); do curl -fs "http://127.0.0.1:$port/healthz" >/dev/null && break; sleep 0.1; done
+curl -fs "http://127.0.0.1:$port/healthz" | grep -qx ok
+code=$(curl -s -o /dev/null -D "$work/h" -w '%{http_code}' "http://127.0.0.1:$port/v1/systemone" -H 'content-type: application/json' \
+  -d '{"model":"m","questions":{"urgent":{"type":"noul","instructions":"Is this support ticket urgent?"}},"state":"The site is down."}')
+[ "$code" = 502 ] && grep -qi '^x-understudy: error' "$work/h" || { echo "serve: got $code" >&2; cat "$work/h" "$work/serve.log" >&2; exit 1; }
+kill -TERM "$pid"
+wait "$pid" || { echo "serve: non-zero exit after SIGTERM" >&2; cat "$work/serve.log" >&2; exit 1; }
+[ ! -e understudy-capture.jsonl ] && [ ! -e understudy-snapshots ] || { echo "serve wrote files with --no-capture --no-snapshots" >&2; exit 1; }
+
+step "container entrypoint"
+mkdir stub && printf '#!/bin/sh\necho "$*"\n' > stub/understudy && chmod +x stub/understudy
+ep() { PATH="$work/stub:$PATH" sh "$root/docker/entrypoint.sh" "$@" 2>/dev/null; }
+[ "$(ep --lead-url u)" = "serve --bind 127.0.0.1:8787 --lead-url u" ]
+[ "$(ep --require-key-env K --lead-url u)" = "serve --bind 0.0.0.0:8787 --require-key-env K --lead-url u" ]
+[ "$(ep --bind 0.0.0.0:9 --lead-url u)" = "serve --bind 0.0.0.0:9 --lead-url u" ]
+[ "$(ep --version)" = "--version" ]
+
+step "ok"

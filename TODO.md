@@ -34,7 +34,8 @@ public repository under the MIT license. Nothing is published by automation.
 - [x] CHANGELOG.md and version `0.1.0-preview.1`
 - [ ] NOTICE (vendored code, the embedding model and its license)
 - [x] `ci.yml` (Rust and bench tests) and `release.yml` (cargo-dist: four targets, SHA-256 checksums, shell installer, Homebrew)
-- [ ] CI additions: macOS build, MSRV, getting-started, link check
+- [x] CI additions: macOS tests, MSRV check, warnings, and a smoke test of the documented commands (`scripts/smoke`)
+- [ ] CI: getting-started walkthrough and a link check
 - [x] Capture and snapshot files created with owner-only permissions
 - [ ] The maintainer: may the Jev and Rune recorded answers in `data/` and `runs/` ship, or are they re-labeled with a
   public model first?
