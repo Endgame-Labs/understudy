@@ -30,9 +30,9 @@ commands, benchmarks that leave the checkout clean, and fixes for two flaky test
   an audit's lead answer is queued for learning. The audit counter was released before the answer was queued, so
   shutdown could drop the audit and `an_audit_compares_the_prediction_that_was_served_at_the_fit_that_served_it` failed
   now and then. (#21)
-- `race_forwarded_calls_add_no_latency_to_the_lead` no longer fails on loaded machines: its wall-clock bound is 10 ms, as
-  for shadow mode, and a new test checks the invariant without timing noise (a forwarded race answer never waits for a
-  local path held for seconds). (#21)
+- `race_forwarded_calls_add_no_latency_to_the_lead` and the shadow overhead test no longer fail on loaded machines: they
+  accept 10 ms of added p50 latency, or 15% of the direct call's p50 when the runner is slow, and a new test checks the race
+  invariant without timing noise (a forwarded race answer never waits for a local path held for seconds). (#21)
 - A local benchmark leaves the checkout clean: `understudy-bench` writes runs to `bench-runs/` (gitignored) by default,
   not the tracked `runs/`. `--runs-dir DIR` chooses another directory; the committed runs use `--runs-dir runs`. (#30)
 - The declared minimum Rust version is 1.89, in `Cargo.toml`, the vendored encoder, and `CONTRIBUTING.md`. 1.88 never
