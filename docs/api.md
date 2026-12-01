@@ -473,7 +473,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--bind` | `127.0.0.1:8787` | listen address |
 | `--mode` | `serve` | `forward`, `shadow`, `serve`, or `race` (above) |
 | `--snapshot-dir DIR` | `understudy-snapshots` | persist each namespace's learners under `DIR/<upstream>__<model>-<hash>`; at startup, each snapshot whose recorded route, model, upstream, and route configuration match the current routes is loaded in the background (up to `--max-namespaces`), so in `serve` mode its graduated questions are answered locally even while the lead is down; any other loads on the model's first successful lead response |
-| `--no-snapshots` | off | keep learning in memory only |
+| `--no-snapshots` | off | keep learning in memory only (with `--no-capture` and `--no-model-download`, `serve` writes nothing to disk) |
 | `--understudent` | `auto` | the design; `auto` starts with the model-free ones and adds the encoder designs when the model is ready |
 | `--no-model-download` | off | never fetch the embedding model in the background (`auto` then keeps to the model-free designs until `understudy model fetch`) |
 | `--capture FILE` / `--no-capture` | `understudy-capture.jsonl` | the capture log |

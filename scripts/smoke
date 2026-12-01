@@ -2,7 +2,7 @@
 # Smoke-test the documented commands from a clean directory, with no network, credentials, or model:
 #   - `understudy --version` matches Cargo.toml
 #   - the model-free replay benchmark from docs/examples.md, written outside the checkout
-#   - `understudy serve` in shadow mode with --no-capture --no-snapshots (docs/security.md), against an unreachable lead:
+#   - `understudy serve` in shadow mode with --no-capture --no-snapshots --no-model-download (docs/security.md), against an unreachable lead:
 #     /healthz answers, a request is a 502 tagged `x-understudy: error`, nothing is written, and SIGTERM exits 0
 #   - `understudy demo run`: the bundled demo lead, serve, and traffic; some requests are answered locally
 #   - the container entrypoint's argument handling, with a stand-in binary

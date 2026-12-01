@@ -48,9 +48,23 @@ struct Proc {
 
 /// Start the binary in `cwd` with `args` (plus a loopback bind on a free port) and wait until it listens.
 fn spawn(cwd: &Path, args: &[&str]) -> Proc {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_understudy"))
+    spawn_with(cwd, &["--no-model-download"], args, &[])
+}
+
+/// `spawn` with the given flags in place of `--no-model-download`, and with `env` set (an empty value removes a variable).
+fn spawn_with(cwd: &Path, base: &[&str], args: &[&str], env: &[(&str, &str)]) -> Proc {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_understudy"));
+    for (k, v) in env {
+        if v.is_empty() {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd
         .arg("serve")
-        .args(["--bind", "127.0.0.1:0", "--no-default-routes", "--no-model-download"])
+        .args(["--bind", "127.0.0.1:0", "--no-default-routes"])
+        .args(base)
         .args(args)
         .current_dir(cwd)
         .stdout(Stdio::null())
@@ -138,4 +152,83 @@ fn sigterm_and_sigint_save_what_was_learned_since_the_last_periodic_save() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     assert!(up.calls.load(Ordering::SeqCst) >= 74);
+}
+
+/// A Hugging Face hub stand-in that answers every request with a 404, and counts them.
+fn hub_404() -> (http::Listener, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let handler: http::Handler = Arc::new(move |_| {
+        c.fetch_add(1, Ordering::SeqCst);
+        (http::Response { status: 404, headers: vec![], body: vec![], stream: None }, None)
+    });
+    (http::listen("127.0.0.1:0", 16, http::Limits::new(1 << 20), handler).unwrap(), calls)
+}
+
+/// Every path under `d`, recursively.
+fn tree(d: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(tree(&p));
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// The no-write recipe, run in an empty working directory with an empty home and Hugging Face cache against the bundled
+/// demo lead: `serve --mode shadow --no-capture --no-snapshots`, with or without `--no-model-download`.
+fn no_write_run(download: bool) -> (Vec<PathBuf>, usize, String) {
+    let root = tmp(if download { "nowrite-download" } else { "nowrite" });
+    let (cwd, home) = (root.join("cwd"), root.join("home"));
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let (hub, hub_calls) = hub_404();
+    let lead = understudy::demo::lead("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/systemone", lead.addr);
+    let (h, endpoint) = (home.display().to_string(), format!("http://{}", hub.addr));
+    let env = [("HOME", h.as_str()), ("HF_ENDPOINT", endpoint.as_str()), ("HF_HOME", ""), ("HF_HUB_CACHE", ""), ("XDG_CONFIG_HOME", ""), ("XDG_CACHE_HOME", ""),
+               ("UNDERSTUDY_LEADS", ""), ("EG2_MODEL_DIR", "")];
+    let base: &[&str] = if download { &[] } else { &["--no-model-download"] };
+    let mut p = spawn_with(&cwd, base, &["--mode", "shadow", "--no-capture", "--no-snapshots", "--lead-url", &url], &env);
+    let n = 120;
+    let s = understudy::demo::send(&format!("http://{}", p.addr), Some(n), &[], |_| {}).unwrap();
+    assert_eq!((s.sent, s.errors, s.lead), (n, 0, n), "every answer came from the lead");
+    let end = Instant::now() + Duration::from_secs(30);
+    while status(p.addr)["learned"].as_u64() != Some(n as u64) {
+        assert!(Instant::now() < end, "the learner never took the requests in: {}", p.stderr.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if download {
+        // the background fetch fails against the 404 hub
+        let end = Instant::now() + Duration::from_secs(30);
+        while !p.stderr.lock().unwrap().contains("download failed") {
+            assert!(Instant::now() < end, "the fetch never failed: {}", p.stderr.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(status(p.addr)["learn_errors"], json!(0));
+    signal(&p.child, "TERM");
+    let st = wait_exit(&mut p.child, Duration::from_secs(30)).unwrap_or_else(|| panic!("serve did not exit: {}", p.stderr.lock().unwrap()));
+    assert!(st.success(), "{st:?}: {}", p.stderr.lock().unwrap());
+    let written: Vec<PathBuf> = [tree(&cwd), tree(&home)].concat();
+    let log = p.stderr.lock().unwrap().clone();
+    std::fs::remove_dir_all(&root).unwrap();
+    (written, hub_calls.load(Ordering::SeqCst), log)
+}
+
+#[test]
+fn the_no_write_recipe_writes_nothing_and_never_contacts_the_model_hub() {
+    let (written, hub_calls, log) = no_write_run(false);
+    assert!(written.is_empty(), "nothing may be written to the working directory, home, or model cache: {written:?}\n{log}");
+    assert_eq!(hub_calls, 0, "no download is attempted: {log}");
+}
+
+#[test]
+fn a_failed_background_model_download_leaves_no_cache_directories() {
+    let (written, hub_calls, log) = no_write_run(true);
+    assert!(hub_calls > 0, "the download was attempted: {log}");
+    assert!(written.is_empty(), "a failed download leaves nothing behind: {written:?}\n{log}");
 }

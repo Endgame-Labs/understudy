@@ -233,9 +233,24 @@ fn download(url: &str, dest: &Path, e: &Expect, token: Option<&str>) -> Result<(
     result
 }
 
-/// Make sure every file of `expect` is in `dir` with the right hash, downloading what is missing or wrong.
+/// Make sure every file of `expect` is in `dir` with the right hash, downloading what is missing or wrong. On failure,
+/// the directories this call created are removed again when they are empty, so a failed fetch leaves nothing behind.
 pub fn fetch_files(dir: &Path, base: &str, revision: &str, expect: &[Expect], token: Option<&str>) -> Result<()> {
+    // the missing ancestors of `dir`, deepest first
+    let created: Vec<PathBuf> = dir.ancestors().take_while(|a| !a.as_os_str().is_empty() && !a.exists()).map(Path::to_path_buf).collect();
     std::fs::create_dir_all(dir)?;
+    let r = fetch_into(dir, base, revision, expect, token);
+    if r.is_err() {
+        for d in &created {
+            if std::fs::remove_dir(d).is_err() {
+                break;
+            }
+        }
+    }
+    r
+}
+
+fn fetch_into(dir: &Path, base: &str, revision: &str, expect: &[Expect], token: Option<&str>) -> Result<()> {
     for e in expect {
         let dest = dir.join(&e.name);
         if let (true, Some(want)) = (dest.is_file(), &e.sha256) {
@@ -442,6 +457,21 @@ mod tests {
         let err = fetch_files(&d, &base, PINNED_REVISION, &table, None).unwrap_err().to_string();
         assert!(err.contains("SHA-256 mismatch"), "{err}");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "no partial or bad file may remain");
+    }
+
+    #[test]
+    fn a_failed_fetch_leaves_no_directories_it_created() {
+        let d = tmp("nodirs");
+        let target = d.join("hub").join("models--x").join("snapshots").join("rev");
+        let base = serve(vec![], 1);
+        let err = fetch_files(&target, &base, PINNED_REVISION, &[exp("weights", b"WEIGHTS")], None).unwrap_err().to_string();
+        assert!(err.contains("404"), "{err}");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "no directory may remain");
+        // a directory that was already there stays
+        let kept = d.join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        assert!(fetch_files(&kept, "http://127.0.0.1:1", PINNED_REVISION, &[exp("weights", b"WEIGHTS")], None).is_err());
+        assert!(kept.is_dir());
     }
 
     #[test]

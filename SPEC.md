@@ -668,7 +668,8 @@ it learns from every forward and keeps auditing after graduation. Its state is a
   the token is dropped on any other origin. Error messages never include a URL's userinfo, query, or fragment. Each
   file streams to a new, exclusively created temp file (`O_EXCL`, so a planted symlink is never written through) in its
   destination directory, with progress on stderr, and is renamed into place only if its size and SHA-256 match the
-  pinned table; on a mismatch the temp file is deleted and the command fails. Files already present with the right
+  pinned table; on a mismatch the temp file is deleted and the command fails. A failed fetch also removes the directories
+  it created, deepest first, while they are empty. Files already present with the right
   hash are skipped. Without `--dir` it writes the hub-cache layout (`models--google--embeddinggemma-2/snapshots/<REV>/`,
   and `refs/main` for the pinned revision); with `--dir` it writes the three files into DIR (set `EG2_MODEL_DIR=DIR`
   to use them). `REV` is a full 40-hex commit; the default is the pinned revision. Any other revision has no built-in
@@ -708,7 +709,9 @@ OpenAI Decisions route. Its decisions are non-streaming JSON; any other path get
 
 **Defaults.** `--understudent` defaults to `auto` here (`deep` for the other commands). `--snapshot-dir` defaults to
 `understudy-snapshots` in the working directory, and a restart reloads it in any `--mode`; `--no-snapshots` keeps learning in
-memory. `auto` never fails at startup for a missing encoder: it starts with the model-free designs (keywords, shape, checklist,
+memory. `--no-capture --no-snapshots --no-model-download` (and no rules LLM) writes nothing to disk; without
+`--no-model-download`, `auto` may fetch the model into the Hugging Face cache, and a failed fetch removes the directories it
+created. `auto` never fails at startup for a missing encoder: it starts with the model-free designs (keywords, shape, checklist,
 memo, and rules when a rules LLM is configured), loads EmbeddingGemma 2 if it is on disk or otherwise fetches it in the
 background (`modelfetch`, checksum-verified; one log line when it starts and one when it finishes; `--no-model-download` skips
 the fetch; a failure is a warning), and then adds lite, probe, and deep to every namespace's race at its next job (`Proxy::

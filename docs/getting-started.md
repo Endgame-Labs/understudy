@@ -96,7 +96,7 @@ understudy demo send                      # to http://127.0.0.1:8787
 
 `serve` uses its default `auto` understudent here, which races the model-free designs (`keywords`, `shape`, `checklist`, and
 `memo`) and serves the best one per question; `--no-model-download` keeps it from fetching the 1.5 GB encoder in the
-background. Watch terminal 2 for the refits, and query the proxy while it runs:
+background. With these three flags, `serve` writes nothing to disk. Watch terminal 2 for the refits, and query the proxy while it runs:
 
 ```bash
 curl -s http://127.0.0.1:8787/status | jq '{requests, local, lead, learners: [.namespaces[].learners[] | {state, examples}]}'

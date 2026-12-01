@@ -34,6 +34,10 @@ The release steps are in [RELEASING.md](RELEASING.md).
 - `serve --understudent auto` with only model-free `--candidates` (any of `keywords`, `shape`, `checklist`, `memo`, and
   `rules`) no longer loads or downloads EmbeddingGemma 2 on the first learned request, and its snapshots record no encoder,
   so they reload on a host without the checkpoint. (#48)
+- The documented in-memory trial now writes nothing to disk: it is `serve --no-capture --no-snapshots --no-model-download` in
+  the README, security, getting-started, and API docs. `--no-capture --no-snapshots` alone left the default `auto` free to
+  download the embedding model into the Hugging Face cache. A failed model fetch now removes the directories it created
+  instead of leaving an empty `models--google--embeddinggemma-2/snapshots/<rev>` behind. (#43)
 
 ### Security
 

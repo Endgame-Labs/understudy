@@ -27,6 +27,7 @@ as the traffic itself. Understudy makes no attempt to redact states.
 | the **capture log** (`understudy-capture.jsonl`; `--capture FILE`) | one JSON line per request: sizes, timings, a hash of the state, the lead's and the understudent's answers per question. With `--capture-bodies` it also holds the full request and response bodies, states included | **by default**; `--no-capture` turns it off |
 | a **snapshot** per namespace (`understudy-snapshots/`; `--snapshot-dir DIR`) | per question, up to 2,000 recent examples, the lead's answers, the fitted models, and the audit window, so a restart does not forget what was learned. What each example keeps of its state depends on the designs (below) | **by default**; `--no-snapshots` turns it off |
 | the **rules cache** (`rules_llm.jsonl` in the snapshot, or `--rules-cache`) | every request and response of the `rules` design's chat model, which include labeled example states | only when `rules` is in use |
+| the **embedding model** (EmbeddingGemma 2, about 1.5 GB, in the Hugging Face cache: `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`) | the public checkpoint, no request data | when `auto` (the `serve` default) has a successful lead answer to learn from and the model is not on disk; `--no-model-download` turns it off. A failed download removes the directories it created |
 
 A snapshot does not store the request bodies. Each example keeps a SHA-256 hash of its state, the lead's label and
 probabilities, and the features the question's designs read:
@@ -44,8 +45,13 @@ states. The capture log with `--capture-bodies` is the only file that holds ever
 that writes nothing to disk:
 
 ```bash
-understudy serve --mode shadow --no-capture --no-snapshots --lead-url <your lead's /v1/systemone URL>
+understudy serve --mode shadow --no-capture --no-snapshots --no-model-download --lead-url <your lead's /v1/systemone URL>
 ```
+
+`--no-capture` and `--no-snapshots` turn off only the capture log and the snapshots. Without `--no-model-download`, the
+default `auto` understudent fetches the embedding model into the Hugging Face cache on its first learned request when the
+model is not there. With all three flags (and no rules LLM, whose cache lives in the snapshot or `--rules-cache`), `serve`
+creates no file or directory and makes no request to the model hub. A model already on disk is still loaded and used.
 
 Understudy creates these files readable by the service user only, whatever the umask: directories `0700` (the snapshot
 directory, each namespace's directory, and its `states` and `fits` directories) and files `0600` (the capture log,
@@ -167,7 +173,7 @@ Whose credentials reach the lead depends on the route:
 
 1. Run `serve` on loopback, as a user that owns nothing else. If anything else must reach it, set `--require-key-env`.
    Give each route its own lead key so callers hold no lead credentials.
-2. Start in `--mode shadow` in a private working directory (the capture log and snapshots are written there by default), and read the capture log before letting a question answer locally (the default `serve` mode answers a question once it graduates). For a trial that writes nothing, add `--no-capture --no-snapshots`.
+2. Start in `--mode shadow` in a private working directory (the capture log and snapshots are written there by default), and read the capture log before letting a question answer locally (the default `serve` mode answers a question once it graduates). For a trial that writes nothing, add `--no-capture --no-snapshots --no-model-download`.
 3. Leave `--capture-bodies` off unless you are debugging, and delete the log afterwards.
 4. Keep snapshot directories private and out of version control.
 5. Report a vulnerability to the maintainer privately rather than in a public issue.
