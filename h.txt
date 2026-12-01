@@ -1,0 +1,28 @@
+HTTP/1.1 200 OK
+access-control-allow-origin: *
+access-control-expose-headers: x-request-id,retry-after,server-timing-total
+access-control-expose-headers: CF-Ray
+alt-svc: h3=":443"; ma=86400
+cf-cache-status: DYNAMIC
+cf-ray: a62ec6cd0add22b3-LAX
+content-type: application/json
+date: Tue, 01 Dec 2026 02:49:05 GMT
+openai-processing-ms: 383
+server: cloudflare
+server-timing-total: 383.737
+set-cookie: __cf_bm=uQ0EM0b0ma96iUG9c2akglKRoadEQsnnFgE8HavgMP8-1796093344.8173876-1.0.1.1-Cm7gVQwarK74v1NYpAfv95I_PFGt1vNaA9k20MF2DgChly8fPDhJFO5zWzCTPHq5pfdoPMRY3D_nHw9SjbPyNI.2f9k0_yzakoDWtbNZlLsXqrSrzPogDdffUUWHZGSF; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=api.openai.com; Expires=Tue, 01 Dec 2026 03:19:05 GMT
+strict-transport-security: max-age=31536000; includeSubDomains; preload
+vary: origin, access-control-request-method, access-control-request-headers
+x-content-type-options: nosniff
+x-openai-proxy-wasm: v0.1
+x-ratelimit-limit-requests: 30000
+x-ratelimit-limit-tokens: 180000000
+x-ratelimit-remaining-requests: 29999
+x-ratelimit-remaining-tokens: 179999583
+x-ratelimit-reset-requests: 2ms
+x-ratelimit-reset-tokens: 0s
+x-request-id: req_27f293c3c120439f8c320fa978b97d97
+x-trace-id: 37c1dbfdeedfd5c009949528187b4018
+x-understudy: lead
+content-length: 702
+
