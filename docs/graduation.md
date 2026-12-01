@@ -13,6 +13,7 @@ supplies only features, a model, and a novelty vector. [SPEC.md](../SPEC.md) lis
 - [Cross-validation](#cross-validation)
 - [Wilson lower bound](#wilson-lower-bound)
 - [Repeated looks: `--graduation sequential`](#repeated-evaluation---graduation-sequential)
+- [Spending over evidence: `--graduation paced`](#spending-over-evidence---graduation-paced)
 - [The three modes](#the-three-modes)
 - [When refits happen](#when-refits-happen)
 - [Eligibility at request time](#eligibility-at-request-time)
@@ -22,18 +23,18 @@ supplies only features, a model, and a novelty vector. [SPEC.md](../SPEC.md) lis
 
 ## Guarantees
 
-What each graduation policy controls, and what it does not. Both policies test agreement with the **lead**, never accuracy
+What each graduation policy controls, and what it does not. Every policy tests agreement with the **lead**, never accuracy
 against a ground truth ([Agreement and accuracy](benchmarks.md#agreement-and-accuracy)).
 
-| | `pointwise` (default) | `--graduation sequential` |
-|---|---|---|
-| statement tested at each refit | for the chosen threshold, the 95% Wilson lower bound (z = 1.96) of out-of-fold agreement with the lead is at least the target (0.90) over at least 30 rows, and the minority bar (0.80 over at least 15 rows) holds; one-sided modes test their recall and miss-rate bounds instead | the same bars at `z_k`, which grows with the attempt count `k` and the number of candidates `m` |
-| repeated looks (one test per refit, for the life of the question) | **not controlled.** Each refit is a fresh 95% test, so a question slightly below the target gets many chances to pass by luck (simulation below, true agreement 0.965 against a 0.97 target, 30 refits: 1.9% with one threshold and one candidate) | **controlled.** `alpha_k = 0.05 × 6 / (π² k²)` sums to at most 0.05 over all attempts, and the counter never resets, so for a fixed threshold the chance that a below-target question ever passes a bar is at most 0.05 |
-| candidates in one attempt (`auto` candidates, `ladder` tiers) | **not controlled.** Any of the 4 default candidates may pass (8.2% with four candidates in the same simulation) | **controlled** by Bonferroni: each candidate is tested at `alpha_k / m` |
-| threshold scan within one attempt (50 confidence levels, the lowest passing one taken; the one-sided scans over observed probabilities) | **not controlled** (20.3% with the scan in the same simulation) | **not controlled.** The spending covers attempts and candidates, not the scan. `--abstain calibrated` (either policy) removes it: thresholds are chosen on one split and certified once on another |
-| the target is met on future traffic | no. The bound is over the out-of-fold rows of the current window (at most 2,000) and assumes future requests look like them; the scan also certifies rows that are not exactly the served ones (novel rows are forwarded, and the served model is refitted on all rows) | no, same |
-| accuracy against the ground truth | no. A lead that is right where the understudent disagrees turns every disagreement into a wrong answer | no, same |
-| after graduation | audits at `--audit-rate` (0.10) and demotion at z = 1.96, both policies alike. They act **only after wrong local answers have reached callers**: see the next table | same |
+| | `pointwise` (default) | `--graduation sequential` | `--graduation paced` |
+|---|---|---|---|
+| statement tested at each refit | for the chosen threshold, the 95% Wilson lower bound (z = 1.96) of out-of-fold agreement with the lead is at least the target (0.90) over at least 30 rows, and the minority bar (0.80 over at least 15 rows) holds; one-sided modes test their recall and miss-rate bounds instead | the same bars at `z_k`, which grows with the attempt count `k` and the number of candidates `m` | the same bars at `z` of the question's last counted look; a look is counted only when its learned examples have doubled or grown by 1,000 since the last one, and between looks a question that is not answering cannot graduate |
+| repeated looks (one test per refit, for the life of the question) | **not controlled.** Each refit is a fresh 95% test, so a question slightly below the target gets many chances to pass by luck (simulation below, true agreement 0.965 against a 0.97 target, 30 refits: 1.9% with one threshold and one candidate) | **controlled.** `alpha_k = 0.05 × 6 / (π² k²)` sums to at most 0.05 over all attempts, and the counter never resets, so for a fixed threshold the chance that a below-target question ever passes a bar is at most 0.05 | **controlled.** Each counted look spends `0.05 × (spent(n) − spent(n_prev))`, `spent(n) = 1 − √(n0 / n)`, which telescopes to at most 0.05; only looks at a question that is not answering are counted, and only they can make it start answering, so the chance that a below-target question ever starts answering locally is at most 0.05 |
+| candidates in one attempt (`auto` candidates, `ladder` tiers) | **not controlled.** Any of the 4 default candidates may pass (9.0% with four candidates in the same simulation) | **controlled** by Bonferroni: each candidate is tested at `alpha_k / m` | **controlled**, the same way |
+| threshold scan within one attempt (50 confidence levels, the lowest passing one taken; the one-sided scans over observed probabilities) | **not controlled** (20.3% with the scan in the same simulation) | **not controlled.** The spending covers attempts and candidates, not the scan. `--abstain calibrated` (any policy) removes it: thresholds are chosen on one split and certified once on another | **not controlled**, as for `sequential` (0.1% with the scan in the simulation, against 0.0% for `sequential`) |
+| the target is met on future traffic | no. The bound is over the out-of-fold rows of the current window (at most 2,000) and assumes future requests look like them; the scan also certifies rows that are not exactly the served ones (novel rows are forwarded, and the served model is refitted on all rows) | no, same | no, same |
+| accuracy against the ground truth | no. A lead that is right where the understudent disagrees turns every disagreement into a wrong answer | no, same | no, same |
+| after graduation | audits at `--audit-rate` (0.10) and demotion at z = 1.96, both policies alike. They act **only after wrong local answers have reached callers**: see the next table | same | same |
 
 ### Wrong answers before demotion
 
@@ -86,8 +87,9 @@ cap of 100,000 local answers is reached in most trials, so its means are not sho
 
 ### Default policy
 
-The default is `pointwise`. `sequential` would change which questions graduate, and when, on every existing route, so it
-is opt-in. For a new route where a wrong local answer is costly, use `--graduation sequential`, together with a higher
+The default is `pointwise`. `paced` and `sequential` would change which questions graduate, and when, on every existing
+route, so they are opt-in. For a new route where a wrong local answer is costly, use `--graduation paced` (as safe as
+`sequential` in the simulation, with more coverage; [Spending over evidence](#spending-over-evidence---graduation-paced)), together with a higher
 `--target` where accuracy against the ground truth matters; [Recommendation](#recommendation) gives the coverage it costs
 on the committed streams. The [production pilot](production-pilot.md#thresholds-and-graduation-policy) derives a target from
 an accuracy budget and checks it against independent labels before local answers are enabled.
@@ -215,8 +217,8 @@ bar 0.80; 1,000 trials per cell. `flat`: one confidence level (one threshold). `
 | 0.955 | flat | 1 | 0.1% | 0.0% |
 | 0.96 | flat | 1 | 0.4% | 0.0% |
 | 0.965 | flat | 1 | 1.9% | 0.0% |
-| 0.96 | flat | 4 | 3.0% | 0.0% |
-| 0.965 | flat | 4 | 8.2% | 0.0% |
+| 0.96 | flat | 4 | 1.8% | 0.0% |
+| 0.965 | flat | 4 | 9.0% | 0.0% |
 | 0.96 | scan | 1 | 6.8% | 0.0% |
 | 0.965 | scan | 1 | 20.3% | 0.0% |
 
@@ -235,7 +237,7 @@ Same harness, true agreement above the target:
 | 0.99 | scan | 1 | pointwise | 100.0% | 2.9 | 93.3% | 100.0% |
 | 0.99 | scan | 1 | sequential | 100.0% | 8.8 | 72.0% | 97.3% |
 | 0.99 | flat | 4 | pointwise | 100.0% | 2.1 | 96.2% | 100.0% |
-| 0.99 | flat | 4 | sequential | 100.0% | 8.0 | 75.7% | 100.0% |
+| 0.99 | flat | 4 | sequential | 100.0% | 8.0 | 75.8% | 100.0% |
 | 0.995 | flat | 1 | pointwise | 100.0% | 2.3 | 95.5% | 100.0% |
 | 0.995 | flat | 1 | sequential | 100.0% | 5.3 | 85.5% | 100.0% |
 
@@ -246,7 +248,7 @@ window stays at 2,000 rows, so the Wilson lower bound at 0.99 falls from 0.982 (
 ### Replays on recorded lead answers
 
 Offline replays (no API calls) of the committed streams, cold start, defaults otherwise (target 0.90, minority 0.80, audit rate
-0.10, seed 0): `understudy replay --understudent U --graduation pointwise|sequential`. Lead: Jev for `tool_failed`,
+0.10, seed 0): `understudy replay --understudent U --graduation pointwise|sequential|paced`. Lead: Jev for `tool_failed`,
 `passage_answers`, and `incident_severity`. Each cell is coverage (share of items
 answered locally over the whole replay, learning included) / realized agreement with the lead's recorded answer on those (Wilson
 lower bound). The last column is the item at which the question first graduated (refits run every 100 items). `auto` is
@@ -288,8 +290,87 @@ agreement.
 
 Worth considering before flipping the default: spend alpha over *information* (the number of new examples since the last
 look, Lan-DeMets style) rather than over refit count, count only refits whose window has changed enough, and keep a
-question graduated once it has passed (demotion then being its only exit). Each of those would cut the price without
-giving up the bound; none is implemented.
+question graduated once it has passed (demotion then being its only exit). `--graduation paced` (next) implements the
+first and the last, and paces its looks by new examples.
+
+## Spending over evidence: `--graduation paced`
+
+`paced` keeps `sequential`'s guarantee and spends its 0.05 where the evidence is. Three rules:
+
+1. **Spend over examples, not refits.** A question's *learned* count `n` counts every example it has learned (not only the
+   2,000 in its window; saved in the snapshot). A counted look at `n`, after the previous one at `n_prev` (0 for none), tests
+   every Wilson bound of the scan at the two-sided level
+
+   ```
+   alpha = 0.05 * (spent(n) - spent(n_prev)) / m      spent(n) = 1 - sqrt(n0 / n)   (0 up to n0 = --min-examples / 2)
+   ```
+
+   `spent` rises toward 1 and never reaches it, so the counted looks together spend at most 0.05, however many there are
+   (`stats::paced_z`). `m` is the number of candidates, as for `sequential`.
+2. **Look when the evidence has grown.** A look is counted when `n` has doubled since the last one, or grown by half the
+   window (1,000), whichever comes first (`stats::paced_due`): at 100, 200, 400, 800, and 1,600 examples, then every 1,000. A
+   refit between looks still fits (local answers of a graduated question keep improving), but a question that is not
+   answering cannot graduate at it: its bars are at z = 1,000 and the refit report says `"look": "held"`.
+3. **A graduated question's re-tests are free.** While a question answers locally, its refits re-test at the z of the look it
+   graduated at (`"look": "retest"`) and spend nothing. They cannot make it *start* answering, which is the event the 0.05
+   bounds; failing one takes the question back to learning, and from there its next look is counted again. Demotion stays at
+   z = 1.96.
+
+| look at n examples (one candidate) | 100 | 200 | 400 | 800 | 1,600 | 2,600 | 3,600 |
+|---|---|---|---|---|---|---|---|
+| z, `paced` | 2.28 | 2.65 | 2.77 | 2.88 | 2.98 | 3.18 | 3.35 |
+| z, `sequential` at the same refit (attempt n / 100) | 2.16 | 2.67 | 3.11 | 3.49 | 3.85 | 4.08 | 4.23 |
+
+What it controls: the chance that a question whose every candidate is below the target ever starts answering locally, at
+most 0.05 for a fixed threshold. What it does not: the threshold scan within a look (as for `sequential`; `--abstain
+calibrated` removes it), and accuracy against a ground truth. The refit report (replay's `refits[].graduation`) shows
+`{policy: "paced", look, attempt, learned, z, candidates}`; `attempt` counts the counted looks.
+
+### Simulation
+
+The same harness as above (`cargo run --release --example sequential_sim`, 1,000 trials per cell, target 0.97), `paced`
+next to the other two:
+
+| true agreement | confidence | candidates | P(ever graduates): pointwise / sequential / **paced** | share of 30 refits graduated: pointwise / sequential / **paced** | mean first graduation (refit): pointwise / sequential / **paced** |
+|---|---|---|---|---|---|
+| 0.96 | flat | 1 | 0.4% / 0.0% / **0.0%** | | |
+| 0.965 | flat | 1 | 1.9% / 0.0% / **0.0%** | | |
+| 0.965 | scan | 1 | 20.3% / 0.0% / **0.1%** | | |
+| 0.965 | flat | 4 | 9.0% / 0.0% / **0.1%** | | |
+| 0.99 | flat | 1 | | 91.8% / 69.3% / **74.3%** | 3.3 / 9.5 / **8.5** |
+| 0.99 | scan | 1 | | 93.3% / 72.0% / **77.1%** | 2.9 / 8.8 / **7.7** |
+| 0.99 | flat | 4 | | 96.2% / 75.8% / **79.4%** | 2.1 / 8.0 / **7.0** |
+| 0.995 | flat | 1 | | 95.5% / 85.5% / **85.6%** | 2.3 / 5.3 / **5.3** |
+
+A below-target question practically never graduates (0.1% at most, against up to 20% pointwise), and a good question is
+graduated for 81% to 90% as many refits as under `pointwise`, against 75% to 90% for `sequential`. Coverage at the 30th refit
+is 100% for `paced` in every row (`sequential`: 96.8% and 97.3% in the one-candidate rows).
+
+### Replays
+
+The committed streams as in [Replays on recorded lead answers](#replays-on-recorded-lead-answers) (Jev, 600 items, target
+0.90): coverage, with realized agreement where something graduated.
+
+| dataset | understudent | pointwise | sequential | paced |
+|---|---|---|---|---|
+| tool_failed | deep | 25.3% (98.0%) | 12.3% (97.3%) | 21.5% (99.2%) |
+| tool_failed | keywords | 11.8% (98.6%) | 0.0% | 0.0% |
+| tool_failed | auto | 25.3% (98.0%) | 0.0% | 0.0% |
+| passage_answers | deep, auto | 14.5% (97.7%) | 0.0% | 0.0% |
+| passage_answers | keywords | 0.0% | 0.0% | 0.0% |
+| incident_severity | deep, auto | 11.3% (91.2%, Wilson low 82.1) | 0.0% | 0.0% |
+| incident_severity | keywords | 3.2% (100%) | 0.0% | 0.0% |
+
+Short streams are where any bound on repeated looks costs most: `pointwise` first graduates at item 400 or 500 here, and
+a valid policy must spend part of its 0.05 on the looks before that. `paced` keeps 18% of `pointwise`'s local answers on
+these streams (`sequential` 10%), and it blocks the incident_severity near-miss. Starting the spending later
+(`n0` of 120 or 240) did not help (21% and 0%).
+
+### Recommendation
+
+`pointwise` stays the default, because on short streams no valid policy comes close to its coverage. Use `paced` rather
+than `sequential` wherever a bound on repeated looks is wanted: the same protection in the simulation, more coverage in
+the simulation and on the replays, and no loss of graduation as a graduated question keeps being re-tested.
 
 ## The three modes
 
@@ -417,7 +498,7 @@ flowchart LR
 | audit rate | 0.10 | `--audit-rate` |
 | audit window / minimum | 100 / 20 | |
 | novelty references / floor | 1,000 newest examples / 5th percentile | |
-| Wilson z | 1.96 (`--graduation sequential`: 2.16 at attempt 1, rising, see above) | `--graduation` |
+| Wilson z | 1.96 (`--graduation sequential`: 2.16 at attempt 1, rising; `paced`: 2.28 at the first look of 100 examples, rising; see above) | `--graduation` |
 | seed | 0 | `--seed` |
 
 ## Worked examples

@@ -218,6 +218,7 @@ impl Default for Settings {
                 abstain: Default::default(),
                 graduation: Default::default(),
                 attempt: 0,
+                paced_z: None,
             },
             audit_rate: 0.10,
             refit_every: 100,
@@ -284,8 +285,15 @@ pub struct Understudent {
     pub raw: HashMap<u64, Value>,
     /// The `rules` tier's proposal bookkeeping.
     pub rules: RulesState,
-    /// `--graduation sequential`: graduation attempts so far (refits that ran the test), across demotions. 0 otherwise.
+    /// `--graduation sequential`: graduation attempts so far (refits that ran the test), across demotions. `paced`: its
+    /// counted looks. 0 otherwise.
     pub attempts: usize,
+    /// Examples learned over the question's life (not only those in the window): what `--graduation paced` spends over.
+    pub learned: usize,
+    /// `--graduation paced`: `learned` at the last counted look (0 before the first) and that look's z, which a graduated
+    /// question's re-tests keep.
+    pub look_n: usize,
+    pub look_z: f64,
     /// `auto`: the labeled evaluation set's summary for this question (`evalset`): whether labels were supplied, and
     /// after a refit the labeled rows in the window and the vetoed candidates. Null for other understudents; not saved.
     pub labels: Value,
@@ -295,6 +303,7 @@ impl Understudent {
     pub fn new(name: &str, question: Question, kind: UnderstudentKind, tiers: Vec<Tier>) -> Self {
         Understudent { name: name.into(), key: question.key(), question, kind, tiers, since_refit: 0, since_cheap: 0, examples: vec![],
                   rules: RulesState::default(), serving_idx: None, lead_only: None, race: Value::Null, raw: HashMap::new(), attempts: 0,
+                  learned: 0, look_n: 0, look_z: 0.0,
                   labels: if kind == UnderstudentKind::Auto { evalset::no_labels() } else { Value::Null } }
     }
 
@@ -375,6 +384,7 @@ impl Understudent {
         self.examples.retain(|e| !(e.kind == ex.kind && e.state == ex.state));
         let kind = ex.kind;
         self.examples.push(ex);
+        self.learned += 1;
         self.since_refit += 1;
         self.since_cheap += 1;
         // trim: the newest `sampled_cap` sampled examples, the newest `labelled_cap` labels per class
@@ -550,6 +560,8 @@ pub struct RefitJob {
     tests: bool,
     sequential: bool,
     attempt: usize,
+    /// `--graduation paced`: what this refit's graduation test is (`PacedLook`), None under the other policies.
+    paced: Option<PacedLook>,
     fit: FitSettings,
     rules_settings: RulesSettings,
     rules_client: Option<Arc<RulesClient>>,
@@ -561,6 +573,17 @@ pub struct RefitJob {
     seq: u64,
     /// `auto` with `--eval-labels`: the question's labels (state hash -> class) and the veto's margin and minimum rows.
     eval: Option<(Arc<HashMap<String, usize>>, f64, usize)>,
+}
+
+/// `--graduation paced`: how a refit tests graduation.
+#[derive(Clone, Copy, Debug)]
+enum PacedLook {
+    /// A counted look at `n` learned examples, at `z`.
+    Look { n: usize, z: f64 },
+    /// A graduated question's re-test, at its last counted look's z (it spends nothing: the question already answers).
+    Retest { z: f64 },
+    /// No look is due: the refit fits, but cannot graduate.
+    Hold,
 }
 
 /// One tier to refit: its featurizer, the training rows that hold its features, and what a `rules` refit starts from.
@@ -581,6 +604,7 @@ pub struct RefitDone {
     started: Instant,
     n_rows: usize,
     attempt: usize,
+    paced: Option<PacedLook>,
     rules_state: Option<RulesState>,
     fits: Vec<(usize, Fit)>,
     report: Value,
@@ -660,7 +684,15 @@ impl RefitJob {
         if self.sequential && self.tests {
             report["graduation"] = json!({"policy": "sequential", "attempt": self.attempt, "z": grad_z, "candidates": self.n_tiers.max(1)});
         }
-        RefitDone { si: self.si, key: self.key, cheap_only: self.cheap_only, started: self.started, n_rows: self.n_rows, attempt: self.attempt, rules_state, fits, report }
+        match self.paced {
+            Some(PacedLook::Look { n, z }) => {
+                report["graduation"] = json!({"policy": "paced", "look": "counted", "attempt": self.attempt, "learned": n, "z": z, "candidates": self.n_tiers.max(1)});
+            }
+            Some(PacedLook::Retest { z }) => report["graduation"] = json!({"policy": "paced", "look": "retest", "attempt": self.attempt, "z": z}),
+            Some(PacedLook::Hold) if self.tests => report["graduation"] = json!({"policy": "paced", "look": "held", "attempt": self.attempt}),
+            _ => {}
+        }
+        RefitDone { si: self.si, key: self.key, cheap_only: self.cheap_only, started: self.started, n_rows: self.n_rows, attempt: self.attempt, paced: self.paced, rules_state, fits, report }
     }
 }
 
@@ -1187,6 +1219,30 @@ impl Proxy {
         let sequential = self.settings.fit.graduation == Graduation::Sequential;
         let tests = n_rows >= self.settings.fit.min_examples && rows.iter().any(|&j| training[j].label != training[rows[0]].label);
         let attempt = if sequential && tests { st.attempts + 1 } else { st.attempts };
+        // `--graduation paced`: only a look that could make a question start answering spends alpha, and only when its
+        // examples have grown enough since the last one (`paced_due`); a graduated question re-tests at its last look's z
+        let paced = (self.settings.fit.graduation == Graduation::Paced).then(|| {
+            let n0 = (self.settings.fit.min_examples / 2).max(1);
+            let graduated = st.lead_only.is_none() && st.tiers.iter().any(|t| tier_state(&t.serving) == "graduated");
+            if !tests {
+                PacedLook::Hold
+            } else if graduated && st.look_n > 0 {
+                PacedLook::Retest { z: st.look_z }
+            } else if crate::stats::paced_due(st.look_n, st.learned, self.settings.sampled_cap / 2) {
+                match crate::stats::paced_z(st.look_n, st.learned, n0, st.tiers.len()) {
+                    Some(z) => PacedLook::Look { n: st.learned, z },
+                    None => PacedLook::Hold,
+                }
+            } else {
+                PacedLook::Hold
+            }
+        });
+        let attempt = if matches!(paced, Some(PacedLook::Look { .. })) { st.attempts + 1 } else { attempt };
+        let mut fit = self.settings.fit.clone();
+        fit.paced_z = match paced {
+            Some(PacedLook::Look { z, .. } | PacedLook::Retest { z }) => Some(z),
+            _ => None,
+        };
         let tiers = which
             .iter()
             .map(|&i| {
@@ -1212,7 +1268,8 @@ impl Proxy {
             tests,
             sequential,
             attempt,
-            fit: self.settings.fit.clone(),
+            paced,
+            fit,
             rules_settings: self.settings.rules.clone(),
             rules_client: self.rules.clone(),
             rules_state: st.rules.clone(),
@@ -1227,11 +1284,14 @@ impl Proxy {
     /// A refit's last step, under the proxy: install the fits computed by `RefitJob::run` (and, for `auto`, choose the
     /// serving candidate). Returns (seconds since the refit started, report), as `refit`.
     pub fn refit_apply(&mut self, done: RefitDone) -> (f64, Value) {
-        let RefitDone { si, key, cheap_only, started, n_rows, attempt, rules_state, fits, mut report } = done;
+        let RefitDone { si, key, cheap_only, started, n_rows, attempt, paced, rules_state, fits, mut report } = done;
         assert_eq!(self.understudents[si].key, key, "a refit is applied to the question it was prepared for");
         let target = self.settings.fit.target;
         let st = &mut self.understudents[si];
         st.attempts = attempt;
+        if let Some(PacedLook::Look { n, z }) = paced {
+            (st.look_n, st.look_z) = (n, z);
+        }
         if let Some(rs) = rules_state {
             st.rules = rs;
         }

@@ -182,6 +182,10 @@ struct SnapshotFile {
     understudents: Vec<UnderstudentFile>,
 }
 
+fn is_zero_f(x: &f64) -> bool {
+    *x == 0.0
+}
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -212,6 +216,14 @@ struct UnderstudentFile {
     /// `--graduation sequential`: the graduation attempts spent so far.
     #[serde(default, skip_serializing_if = "is_zero")]
     attempts: usize,
+    /// Examples learned over the question's life (0 in older snapshots: read as the examples kept).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    learned: usize,
+    /// `--graduation paced`: `learned` at the last counted look and that look's z.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    look_n: usize,
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    look_z: f64,
     examples: Vec<ExampleFile>,
 }
 
@@ -403,6 +415,9 @@ pub fn capture(proxy: &Proxy) -> Captured {
             race: s.race.clone(),
             rules_state: s.rules.clone(),
             attempts: s.attempts,
+            learned: s.learned,
+            look_n: s.look_n,
+            look_z: s.look_z,
             demoted: if ladder { false } else { one.demoted },
             audits: if ladder { vec![] } else { one.audits.iter().copied().collect() },
             fit: if ladder { FitMeta::default() } else { fit_meta(&one.fit) },
@@ -762,6 +777,8 @@ pub fn load(dir: &Path, encoder: Arc<dyn Encoder>, lead: Option<Box<dyn Lead>>,
         (st.serving_idx, st.lead_only, st.race) = (sf.serving, sf.lead_only, sf.race);
         st.rules = sf.rules_state;
         st.attempts = sf.attempts;
+        st.learned = sf.learned.max(st.examples.len());
+        (st.look_n, st.look_z) = (sf.look_n, sf.look_z);
         proxy.understudents.push(st);
     }
     Ok(proxy)

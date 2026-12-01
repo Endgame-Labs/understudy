@@ -200,9 +200,10 @@ struct UnderstudentOpts {
     /// group-disjoint part; see SPEC.md) [default: default].
     #[arg(long, value_enum)]
     abstain: Option<understudy::abstain::Abstain>,
-    /// How graduation treats being re-tested at every refit: `pointwise` (every refit tests z = 1.96) or `sequential`
-    /// (alpha-spending across a question's attempts, Bonferroni over a ladder's or auto's candidates; see SPEC.md)
-    /// [default: pointwise].
+    /// How graduation treats being re-tested at every refit: `pointwise` (every refit tests z = 1.96), `sequential`
+    /// (alpha-spending across a question's attempts), or `paced` (alpha-spending over the examples it has learned, looks when
+    /// they double, re-tests of a graduated question free); the latter two with Bonferroni over a ladder's or auto's candidates; see
+    /// docs/graduation.md [default: pointwise].
     #[arg(long, value_enum)]
     graduation: Option<understudy::understudent::Graduation>,
     /// Auto: examples after which a question where no candidate graduated or came within 0.05 of --target becomes

@@ -56,7 +56,7 @@ install -d -m 700 /srv/understudy-pilot && cd /srv/understudy-pilot
 understudy serve --mode shadow \
   --lead-url https://your-lead.example.com/v1/systemone --route-key-env lead=LEAD_API_KEY \
   --require-key-env UNDERSTUDY_KEY \
-  --graduation sequential --target 0.97 \
+  --graduation paced --target 0.97 \
   --snapshot-dir snapshots --capture capture.jsonl
 ```
 
@@ -342,7 +342,8 @@ sample remains the only check of accuracy.
 | choice | when | cost |
 |---|---|---|
 | `--graduation pointwise` (default) | wrong local answers are cheap and coverage matters | repeated looks, several candidates, and the threshold scan are not controlled: up to 20% of slightly below-target questions graduate in the [simulation](graduation.md#simulation-a-question-just-below-the-target) |
-| `--graduation sequential` | a wrong local answer is costly; a new route | a below-target question graduated in 0.0% of simulated cases; graduation comes later and coverage is lower ([Recommendation](graduation.md#recommendation)) |
+| `--graduation paced` | a wrong local answer is costly; a new route | a below-target question graduated in at most 0.1% of simulated cases; graduation comes later and coverage is lower, most of all on short streams ([Spending over evidence](graduation.md#spending-over-evidence---graduation-paced)) |
+| `--graduation sequential` | as `paced`, stricter (it also charges a graduated question's re-tests) | a below-target question graduated in 0.0% of simulated cases; graduation comes later and coverage is lower ([Recommendation](graduation.md#recommendation)) |
 | higher `--target` | the accuracy budget is small or the lead is close to the ground truth | coverage on questions with a thin margin ([A stricter target](benchmarks.md#a-stricter-target)) |
 | `--understudent NAME`, or `--candidates` without a design | a labeled replay shows that `auto` serves a design that loses accuracy | the coverage of the other designs ([Harmful candidates](understudents/auto.md#harmful-candidates)) |
 | `--eval-labels FILE` | an evaluation set exists for the question and `auto` serves it | coverage where a candidate is vetoed; no effect until a candidate has `--eval-min-rows` labeled rows in its window ([Labeled evaluation set](understudents/auto.md#labeled-evaluation-set)) |
@@ -356,7 +357,7 @@ with `understudy-bench teach`, `understudy-bench run --data-dir DIR`, and `acc_s
 ### Worked example (illustrative numbers)
 
 The question is "Is this support ticket urgent?" The rules are the first two of the table above; the latency rule is
-checked in the canary. The first shadow run uses `--graduation sequential --target 0.97` with the default `auto`. After
+checked in the canary. The first shadow run uses `--graduation paced --target 0.97` with the default `auto`. After
 four weeks, 2,000 requests from weeks 2 to 4 are labeled blind: 400 urgent and 1,600 not urgent.
 
 | quantity | value |
@@ -411,13 +412,13 @@ cp -a snapshots canary-snapshots
 # the shadow instance keeps the rest of the traffic, with the same flags as before
 understudy serve --mode shadow --bind 127.0.0.1:8787 \
   --lead-url https://your-lead.example.com/v1/systemone --route-key-env lead=LEAD_API_KEY \
-  --require-key-env UNDERSTUDY_KEY --graduation sequential --target 0.98 \
+  --require-key-env UNDERSTUDY_KEY --graduation paced --target 0.98 \
   --snapshot-dir snapshots --capture capture.jsonl &
 
 # the canary answers locally; the learning flags must equal the snapshot's
 understudy serve --mode serve --bind 127.0.0.1:8788 \
   --lead-url https://your-lead.example.com/v1/systemone --route-key-env lead=LEAD_API_KEY \
-  --require-key-env UNDERSTUDY_KEY --graduation sequential --target 0.98 \
+  --require-key-env UNDERSTUDY_KEY --graduation paced --target 0.98 \
   --audit-rate 0.2 \
   --snapshot-dir canary-snapshots --capture canary-capture.jsonl &
 ```

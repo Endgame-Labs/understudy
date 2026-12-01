@@ -183,7 +183,14 @@ pub struct FitSettings {
     /// The graduation attempt this fit is (1-based; set by the proxy for each refit, never stored with the settings).
     #[serde(skip)]
     pub attempt: usize,
+    /// `--graduation paced`: the z this refit's graduation bars use (set by the proxy for each refit, never stored with the
+    /// settings). None holds graduation: the refit fits, but cannot graduate.
+    #[serde(skip)]
+    pub paced_z: Option<f64>,
 }
+
+/// The z of a refit that may not graduate (`--graduation paced` between counted looks): no Wilson bound clears a bar at it.
+pub const HOLD_Z: f64 = 1e3;
 
 impl FitSettings {
     /// The Wilson z of this fit's graduation bars: 1.96, or the attempt's spent z under `--graduation sequential`
@@ -192,6 +199,7 @@ impl FitSettings {
         match self.graduation {
             Graduation::Pointwise => BAR_Z,
             Graduation::Sequential => crate::stats::sequential_z(self.attempt, self.tiers.len()),
+            Graduation::Paced => self.paced_z.unwrap_or(HOLD_Z),
         }
     }
 }
@@ -208,6 +216,12 @@ pub enum Graduation {
     #[serde(rename = "sequential")]
     #[value(name = "sequential")]
     Sequential,
+    /// Alpha-spending over the examples a question has learned: counted looks when its examples double (or grow by half
+    /// the window), each spending `0.05 * (spent(n) - spent(prev)) / m`, `spent(n) = 1 - sqrt(n0 / n)`; a graduated
+    /// question's re-tests spend nothing.
+    #[serde(rename = "paced")]
+    #[value(name = "paced")]
+    Paced,
 }
 
 impl Graduation {
@@ -570,6 +584,7 @@ fn fit_certified(fz: &Featurizer, qtype: QType, k: usize, rows: &[Row], s: &FitS
     let z = match s.graduation {
         Graduation::Pointwise => abstain::bonferroni_z(s.tiers.len()),
         Graduation::Sequential => crate::stats::sequential_z(s.attempt, s.tiers.len()),
+        Graduation::Paced => s.grad_z(),
     };
     let sv = Serving { fit: Arc::new(f), ..Default::default() };
     let certified: Vec<(bool, Option<usize>)> = split

@@ -418,7 +418,7 @@ for about $2 of CPU with the cheap designs (about $830 with the encoder designs)
   independent labels, per-class errors, p99 latency, and rollback thresholds.
 - **Realized agreement can dip under the target.** A few designs graduated and then realized agreement just under 0.90 on the
   rest of the stream: Jev payment_flip `probe` 89.6%, and politer_reply `shape` 88.9% (2 demotions). A pointwise certificate
-  re-tested at every refit is optimistic. Audits and demotion are the backstop, and `--graduation sequential` removes the effect
+  re-tested at every refit is optimistic. Audits and demotion are the backstop, and `--graduation paced` (or `sequential`) removes the effect
   at some cost in coverage ([graduation](graduation.md)).
 - **Encoder designs cost real time.** `deep` and `probe` take tens of milliseconds on CPU, close to a lead call; use `--mode
   race` when one serves, or let `auto --prefer-fast` choose the cheaper design.

@@ -170,7 +170,7 @@ Explained with diagrams and worked numbers in [docs/graduation.md](docs/graduati
   `(1 − p) × E[audits until demotion] / audit_rate` for local agreement `p` (100 at p = 0.50, 68 at 0.70, 150 at 0.85;
   `examples/demotion_sim.rs`, tables in docs/graduation.md, "Guarantees").
 - Wilson interval with z = 1.96 (two-sided 95%: `stats::wilson`, `wilson_z`).
-- **Graduation policy** (`--graduation pointwise|sequential`, replay, judge, train, serve; stored in the snapshot, an existing
+- **Graduation policy** (`--graduation pointwise|sequential|paced`, replay, judge, train, serve; stored in the snapshot, an existing
   snapshot refuses another; default `pointwise`, byte-identical to everything above and in a snapshot). Every refit re-tests
   graduation, so a question gets many chances to pass by luck. `sequential` spends alpha across a question's attempts:
   attempt `k` (1-based) tests every Wilson bound of the graduation scan at the two-sided level
@@ -190,12 +190,23 @@ Explained with diagrams and worked numbers in [docs/graduation.md](docs/graduati
   coverage: z rises with k, so a question that is only just above the target graduates later or loses graduation at a
   later refit.
   Measured (docs/graduation.md has the tables): in a synthetic harness (target 0.97, true agreement 0.95 to 0.965, 30 refits)
-  the probability of ever graduating is 0.0% under `sequential` in every cell, against up to 1.9% pointwise (8.2% with four
+  the probability of ever graduating is 0.0% under `sequential` in every cell, against up to 1.9% pointwise (9.0% with four
   candidates, 20.3% with the threshold scan); with true agreement 0.99 `sequential` graduates about six refits later and
   is graduated for 69% rather than 92% of the refits. On the committed replays it matched pointwise agreement (100% on
   everything answered) at lower coverage (15 cells: pointwise graduated in 12, sequential in 4 of those 12).
   **Recommendation: keep `pointwise` the default** and use `sequential` where a false graduation is costly and the stream is
   long; the default is not flipped.
+  `paced` (`stats::paced_z`, `paced_due`) spends over the examples a question has learned instead of its attempts: a counted
+  look at `n` learned examples (`Understudent::learned`, `learned` in the snapshot), after the last at `n_prev`
+  (`look_n`, `look_z` in the snapshot), tests at the two-sided level `0.05 * (spent(n) - spent(n_prev)) / m`,
+  `spent(n) = 1 - sqrt(n0 / n)` (0 up to `n0 = min_examples / 2`), which telescopes to at most 0.05. A look is due when `n`
+  has doubled or grown by half the window (`sampled_cap / 2`) since the last; a refit of a non-answering question between
+  looks fits at z = `HOLD_Z` (1,000) and cannot graduate; a graduated question re-tests at its last look's z and spends
+  nothing (only a look at a non-answering question can make it start answering, the event bounded). `attempts` counts the
+  counted looks; the report carries `graduation: {policy: "paced", look: counted|retest|held, attempt, learned, z,
+  candidates}`. Measured: as safe as `sequential` in the harness (at most 0.1% ever graduating below the target, the scan
+  included), graduated for 74% to 86% of the refits at 0.99 (pointwise 92% to 96%, sequential 69% to 86%); on the 600-item
+  replays 18% of pointwise's local answers (sequential 10%). The default stays `pointwise`.
 
 ## Deep design
 

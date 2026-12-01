@@ -1,4 +1,5 @@
-//! `--graduation sequential`: alpha-spending across a question's graduation attempts. The default (pointwise) is unchanged.
+//! `--graduation sequential`: alpha-spending across a question's graduation attempts; `--graduation paced`: alpha-spending
+//! over the examples a question has learned. The default (pointwise) is unchanged.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use understudy::proxy::{Proxy, Settings};
 use understudy::question::Question;
 use understudy::readout::ReadoutChoice;
 use understudy::rng::Xoshiro;
-use understudy::stats::sequential_z;
+use understudy::stats::{paced_z, sequential_z};
 use understudy::understudent::{Graduation, graduation, graduation_z};
 
 const H: usize = 16;
@@ -120,6 +121,58 @@ fn sequential_counts_attempts_raises_z_and_persists_the_count() {
 fn sequential_never_graduates_before_pointwise() {
     let lines = stream(500, 23);
     let (mut a, mut b) = (proxy(Graduation::Pointwise, &lines), proxy(Graduation::Sequential, &lines));
+    let (_, sa) = replay(&mut a, &lines);
+    let (_, sb) = replay(&mut b, &lines);
+    let (ga, gb) = (sa["graduated_at_item"].as_u64(), sb["graduated_at_item"].as_u64());
+    assert!(ga.is_some(), "an easy stream graduates pointwise");
+    assert!(gb.is_none_or(|g| g >= ga.unwrap()), "{ga:?} {gb:?}");
+}
+
+#[test]
+fn paced_looks_when_examples_double_and_retests_a_graduated_question_for_free() {
+    let lines = stream(1700, 24);
+    let mut p = proxy(Graduation::Paced, &lines);
+    let (_, sum) = replay(&mut p, &lines);
+    let refits = sum["refits"].as_array().unwrap();
+    let g: Vec<&Value> = refits.iter().map(|r| &r["graduation"]).collect();
+    let counted: Vec<u64> = g.iter().filter(|x| x["look"] == "counted").map(|x| x["learned"].as_u64().unwrap()).collect();
+    assert_eq!(counted.first(), Some(&100), "{g:?}");
+    for w in counted.windows(2) {
+        assert!(w[1] >= 2 * w[0] || w[1] >= w[0] + 1000, "a look only once the examples double or grow by half the window: {counted:?}");
+    }
+    assert_eq!(p.understudents[0].attempts, counted.len(), "each counted look is an attempt");
+    assert_eq!(g[0]["z"].as_f64().unwrap(), paced_z(0, 100, 30, 1).unwrap());
+    // the question graduates at a counted look, never at a held refit; after that its re-tests keep that look's z
+    assert!(sum["graduated_at_item"].is_number(), "an easy stream graduates");
+    let gi = refits.iter().position(|r| !r["mode"].is_null()).unwrap();
+    assert_eq!(g[gi]["look"], "counted", "{:?}", g[gi]);
+    let z = g[gi]["z"].as_f64().unwrap();
+    let after: Vec<&&Value> = g[gi + 1..].iter().filter(|x| x["look"] == "retest").collect();
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|x| x["z"].as_f64() == Some(z)), "{after:?}");
+    for (r, x) in refits.iter().zip(&g) {
+        if x["look"] == "held" {
+            assert!(r["mode"].is_null(), "a held refit cannot graduate: {r}");
+        }
+    }
+    // the examples learned and the last look persist
+    let st = &p.understudents[0];
+    assert!(st.learned >= st.look_n && st.learned >= st.examples.len() && st.learned < 1700, "a graduated question learns only from audits: {}", st.learned);
+    assert_eq!(st.look_n as u64, *counted.last().unwrap());
+    let dir = std::env::temp_dir().join(format!("understudy-test-paced-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    snapshot::save(&p, &dir).unwrap();
+    let q = snapshot::load(&dir, Arc::new(Fake { hidden: H }), None, |_| {}).unwrap();
+    assert_eq!(q.settings.fit.graduation, Graduation::Paced);
+    let (a, b) = (&p.understudents[0], &q.understudents[0]);
+    assert_eq!((a.learned, a.look_n, a.look_z, a.attempts), (b.learned, b.look_n, b.look_z, b.attempts));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn paced_never_graduates_before_pointwise() {
+    let lines = stream(500, 23);
+    let (mut a, mut b) = (proxy(Graduation::Pointwise, &lines), proxy(Graduation::Paced, &lines));
     let (_, sa) = replay(&mut a, &lines);
     let (_, sb) = replay(&mut b, &lines);
     let (ga, gb) = (sa["graduated_at_item"].as_u64(), sb["graduated_at_item"].as_u64());

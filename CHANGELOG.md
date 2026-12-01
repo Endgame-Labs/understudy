@@ -6,6 +6,15 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `--graduation paced`: alpha-spending over the examples a question has learned rather than its refits. A look is counted when
+  the examples double (or grow by half the window), each spends `0.05 * (spent(n) - spent(prev))` with
+  `spent(n) = 1 - sqrt(n0 / n)`, and a graduated question's re-tests spend nothing. As safe as `sequential` in the simulation
+  (at most 0.1% of below-target questions ever graduate, against up to 20% for `pointwise`) with more coverage; on the
+  600-item replays it keeps 18% of `pointwise`'s local answers (`sequential` 10%), so `pointwise` stays the default. The
+  production pilot recipe now uses `paced` ([graduation](docs/graduation.md#spending-over-evidence---graduation-paced)). (#58)
+
 ## [0.4.1] - 2026-12-01
 
 The capture log accounts for every request, failed lead answers no longer use up learner slots, and a failed snapshot

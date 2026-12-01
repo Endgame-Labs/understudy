@@ -48,6 +48,28 @@ pub fn sequential_z(attempt: usize, m: usize) -> f64 {
     -norm_ppf(alpha_k / 2.0 / m.max(1) as f64)
 }
 
+/// `--graduation paced`: the share of the base level spent by the time a question has learned `n` examples,
+/// `1 - sqrt(n0 / n)` (0 up to `n0`). It rises toward 1 and never reaches it, so the looks together spend at most
+/// `BASE_ALPHA`, however many there are.
+pub fn paced_spent(n: usize, n0: usize) -> f64 {
+    if n <= n0 { 0.0 } else { 1.0 - (n0 as f64 / n as f64).sqrt() }
+}
+
+/// `--graduation paced`: the Wilson z of a counted look at `n` learned examples, after the previous counted look at `prev`
+/// (0 for none), with `m` candidates tested in it (Bonferroni). The look tests at the two-sided level
+/// `BASE_ALPHA * (spent(n) - spent(prev)) / m`, so the levels of all counted looks telescope to at most `BASE_ALPHA`.
+/// None when the look would spend nothing.
+pub fn paced_z(prev: usize, n: usize, n0: usize, m: usize) -> Option<f64> {
+    let alpha = BASE_ALPHA * (paced_spent(n, n0) - paced_spent(prev, n0));
+    (alpha > 0.0).then(|| -norm_ppf(alpha / 2.0 / m.max(1) as f64))
+}
+
+/// `--graduation paced`: whether a question that has learned `n` examples is due a counted look, its last at `prev`
+/// (0 for none): when its examples have doubled, or grown by `half_window`, whichever comes first.
+pub fn paced_due(prev: usize, n: usize, half_window: usize) -> bool {
+    prev == 0 || n >= prev + prev.min(half_window.max(1))
+}
+
 /// scikit-learn's `KFold(k, shuffle=True, random_state=seed).split(range(n))`: (train, test) index lists. The
 /// first `n % k` folds hold one extra item. Test indices come sorted, as scikit-learn returns them.
 pub fn kfold(n: usize, k: usize, seed: u32) -> Vec<(Vec<usize>, Vec<usize>)> {
@@ -198,6 +220,29 @@ mod tests {
                 assert!(c == 0 || c == 2);
             }
         }
+    }
+
+    #[test]
+    fn paced_z_spends_alpha_over_examples_and_never_more_than_the_base_level() {
+        // looks at 60, 120, 240, 480, 960, 1920, then every 1,000 examples, with n0 = 30
+        let mut looks = vec![];
+        let (mut prev, mut n) = (0, 60);
+        while n <= 200_000 {
+            if paced_due(prev, n, 1000) {
+                looks.push((prev, n));
+                prev = n;
+            }
+            n += 20;
+        }
+        assert_eq!(&looks[..7].iter().map(|l| l.1).collect::<Vec<_>>(), &[60, 120, 240, 480, 960, 1920, 2920]);
+        let alphas: Vec<f64> = looks.iter().map(|&(p, n)| BASE_ALPHA * (paced_spent(n, 30) - paced_spent(p, 30))).collect();
+        assert!(alphas.iter().sum::<f64>() < BASE_ALPHA);
+        let zs: Vec<f64> = looks.iter().map(|&(p, n)| paced_z(p, n, 30, 1).unwrap()).collect();
+        assert!(zs.windows(2).all(|w| w[1] > w[0]), "{zs:?}");
+        assert!((zs[0] - 2.44).abs() < 0.01, "{}", zs[0]);
+        assert!(zs[6] < sequential_z(30, 1), "{zs:?}");
+        assert!(paced_z(30, 30, 30, 1).is_none() && paced_z(0, 20, 30, 1).is_none());
+        assert!(paced_z(0, 60, 30, 4).unwrap() > paced_z(0, 60, 30, 1).unwrap());
     }
 
     #[test]
