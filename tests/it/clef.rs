@@ -136,7 +136,7 @@ fn factory() -> ProxyFactory {
 
 fn clef_route(up: &Fake, bearer: Option<&str>) -> Route {
     let spec = up.spec();
-    Route { name: "clef".into(), pattern: "clef*".into(), url: spec.display_url(), bearer: bearer.map(String::from), chat: None, clef: Some(spec) }
+    Route { name: "clef".into(), pattern: "clef*".into(), url: spec.display_url(), bearer: bearer.map(String::from), chat: None, clef: Some(spec), tenant: None }
 }
 
 fn server(mode: ServeMode, route: Route, tweak: impl FnOnce(&mut ServeConfig)) -> Server {

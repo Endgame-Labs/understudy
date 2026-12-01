@@ -475,6 +475,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--require-key-env VAR` | off | require the listener key in `$VAR` on every request but `GET /healthz`, as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`; others get a 401 ([security](security.md#listener)) |
 | `--caller-check-secs` | 600 | on a route without its own key, answer a caller locally only if the lead accepted its `Authorization` within this many seconds ([security](security.md#local-answers-and-caller-credentials)) |
 | `--no-caller-check` | off | answer every caller locally on every route |
+| `--tenant-header NAME` | off | keep tenants apart: each value of this request header gets its own namespace, learners, and snapshot (requests without it share one); without it, all callers of a route and model share learners ([how it works](how-it-works.md#namespaces-and-learners)) |
 
 A request header `x-understudy-group: G` makes the request's examples group `G` for cross-validation, so one game or
 conversation is never split across folds.

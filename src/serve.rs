@@ -176,6 +176,11 @@ pub struct ServeArgs {
     /// credentials (only for a listener that only trusted callers reach).
     #[arg(long)]
     pub no_caller_check: bool,
+    /// Keep each tenant's learners apart: the value of this request header names the tenant, and each tenant (per route
+    /// and model) has its own namespace, learners, and snapshot. Requests without it share one namespace. Without the
+    /// flag, every caller of a route and model shares one set of learners.
+    #[arg(long, value_name = "HEADER")]
+    pub tenant_header: Option<String>,
 }
 
 /// A way to build a namespace's `Proxy` (a fresh one, or the snapshot in the given directory) around the stash lead.
@@ -197,6 +202,9 @@ pub struct Route {
     /// and the reply is unwrapped from Cloudflare's envelope. `url` is then only a display value (the account id as
     /// a placeholder); the call's URL is built per request from the model.
     pub clef: Option<ClefSpec>,
+    /// A hash of the request's tenant (`--tenant-header`; `tenant_id`), set per request: part of the namespace, so tenants
+    /// never share learners. None for a configured route and for a request without the header.
+    pub tenant: Option<String>,
 }
 
 impl Route {
@@ -246,6 +254,8 @@ pub struct ServeConfig {
     /// How long a caller's credentials stay accepted after the lead accepted them, on routes without their own key: only
     /// such a caller is answered locally there. None answers every caller locally (`--no-caller-check`).
     pub caller_ttl: Option<Duration>,
+    /// The request header that names a tenant (`--tenant-header`), if any.
+    pub tenant_header: Option<String>,
     pub factory: ProxyFactory,
     /// Called under a namespace's lock before each job and when idle: lets an `auto` proxy grow once the encoder is
     /// ready. True when it changed the proxy.
@@ -283,6 +293,7 @@ impl ServeConfig {
             post_queue: 8192,
             listener_key: None,
             caller_ttl: Some(Duration::from_secs(600)),
+            tenant_header: None,
             factory,
             upgrade: None,
         }
@@ -304,11 +315,11 @@ pub fn routes_from_config(cfg: &Config) -> Result<Vec<Route>> {
         if e.kind == LeadKind::Clef {
             let spec = ClefSpec::resolve(Some(&e.url), e.account.as_deref());
             let bearer = bearer.or_else(|| e.key_env.is_none().then(clef_default_key).flatten());
-            out.push(Route { name: name.clone(), pattern, url: spec.display_url(), bearer, chat: None, clef: Some(spec) });
+            out.push(Route { name: name.clone(), pattern, url: spec.display_url(), bearer, chat: None, clef: Some(spec), tenant: None });
             continue;
         }
         let chat = (e.kind == LeadKind::Chat).then(|| ChatSpec::from_entry(e));
-        out.push(Route { name: name.clone(), pattern, url: if chat.is_some() { chat::endpoint(&e.url) } else { e.url.clone() }, bearer, chat, clef: None });
+        out.push(Route { name: name.clone(), pattern, url: if chat.is_some() { chat::endpoint(&e.url) } else { e.url.clone() }, bearer, chat, clef: None, tenant: None });
     }
     Ok(out)
 }
@@ -333,22 +344,22 @@ impl ServeArgs {
         let mut routes = vec![];
         for r in &self.routes {
             let (pattern, url) = r.split_once('=').ok_or_else(|| anyhow!("--route wants MODEL=URL, got {r:?}"))?;
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: url.into(), bearer: None, chat: None, clef: None });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: url.into(), bearer: None, chat: None, clef: None, tenant: None });
         }
         for r in &self.chat_routes {
             let (pattern, url) = r.split_once('=').ok_or_else(|| anyhow!("--chat-route wants MODEL=URL, got {r:?}"))?;
             let spec = ChatSpec::new(url);
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None, tenant: None });
         }
         for pattern in &self.clef_routes {
             let spec = ClefSpec::resolve(None, None);
-            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.display_url(), bearer: clef_default_key(), chat: None, clef: Some(spec) });
+            routes.push(Route { name: slug(pattern), pattern: pattern.into(), url: spec.display_url(), bearer: clef_default_key(), chat: None, clef: Some(spec), tenant: None });
         }
         if !self.no_default_routes {
             routes.extend(routes_from_config(file)?);
         }
         if let Some(u) = &self.lead_url {
-            routes.push(Route { name: "lead".into(), pattern: "*".into(), url: u.clone(), bearer: None, chat: None, clef: None });
+            routes.push(Route { name: "lead".into(), pattern: "*".into(), url: u.clone(), bearer: None, chat: None, clef: None, tenant: None });
         }
         for k in &self.route_key_env {
             let (which, var) = k.split_once('=').ok_or_else(|| anyhow!("--route-key-env wants ROUTE=ENV_VAR, got {k:?}"))?;
@@ -390,6 +401,7 @@ impl ServeArgs {
             c.listener_key = Some(key);
         }
         c.caller_ttl = (!self.no_caller_check).then(|| Duration::from_secs(self.caller_check_secs));
+        c.tenant_header = self.tenant_header.clone();
         Ok(c)
     }
 }
@@ -482,6 +494,8 @@ fn normalize_url(u: &str) -> String {
 fn identity(route: &Route, model: &str) -> Value {
     let url = normalize_url(&route.url);
     let mut cfg = json!({"name": route.name, "pattern": route.pattern, "url": url, "bearer": route.bearer.is_some()});
+    // a tenant's learners are its own: the tenant is part of the identity (absent, as before, without one)
+    let tenant = route.tenant.clone();
     if let Some(c) = &route.chat {
         // a chat route answers differently from a System One one with the same URL; the key is absent for the rest
         cfg["chat"] = json!({"model": c.model, "reasoning_effort": c.reasoning_effort, "json_schema": c.json_schema, "logprobs": c.logprobs, "confidence": c.confidence});
@@ -490,16 +504,30 @@ fn identity(route: &Route, model: &str) -> Value {
         cfg["clef"] = json!(true);
     }
     let config_hash = hex(&Sha256::digest(serde_json::to_string(&cfg).unwrap_or_default().as_bytes()))[..16].to_string();
-    json!({"route": route.name, "model": model, "upstream": url, "config_hash": config_hash})
+    let mut id = json!({"route": route.name, "model": model, "upstream": url, "config_hash": config_hash});
+    if let Some(t) = tenant {
+        id["tenant"] = json!(t);
+    }
+    id
 }
 
 fn identity_key(id: &Value) -> String {
-    ["route", "model", "upstream", "config_hash"].iter().map(|k| id[k].as_str().unwrap_or("")).collect::<Vec<_>>().join("|")
+    ["route", "model", "upstream", "config_hash", "tenant"].iter().map(|k| id[k].as_str().unwrap_or("")).collect::<Vec<_>>().join("|")
 }
 
-/// A namespace's snapshot directory under `--snapshot-dir`: route and model, and a hash of both.
-fn namespace_dir(route: &str, model: &str) -> String {
-    format!("{}__{}-{}", slug(route), slug(model), &hex(&Sha256::digest(format!("{route}|{model}").as_bytes()))[..8])
+/// The tenant of a request, as namespaces record it: a hash of the `--tenant-header` value, never the value itself.
+fn tenant_id(value: &str) -> String {
+    hex(&Sha256::digest(format!("tenant\0{value}").as_bytes()))[..16].to_string()
+}
+
+/// A namespace's snapshot directory under `--snapshot-dir`: route and model, and a hash of both (and of the tenant, when
+/// the namespace has one).
+fn namespace_dir(route: &Route, model: &str) -> String {
+    let r = &route.name;
+    match &route.tenant {
+        None => format!("{}__{}-{}", slug(r), slug(model), &hex(&Sha256::digest(format!("{r}|{model}").as_bytes()))[..8]),
+        Some(t) => format!("{}__{}-{}", slug(r), slug(model), &hex(&Sha256::digest(format!("{r}|{model}|tenant:{t}").as_bytes()))[..8]),
+    }
 }
 
 /// At startup, load the namespaces whose snapshots are in `--snapshot-dir`, so learners that graduated before a restart
@@ -516,8 +544,9 @@ fn restore_namespaces(sh: &Arc<Shared>) {
         let Ok(meta) = crate::snapshot::read_meta(&dir) else { continue };
         let Some(rec) = meta.get("lead").and_then(|l| l.get("namespace")).filter(|n| n.is_object()) else { continue };
         let Some(model) = rec["model"].as_str() else { continue };
-        let Some(route) = sh.route(model).cloned() else { continue };
-        let same_dir = dir.file_name().and_then(|n| n.to_str()) == Some(namespace_dir(&route.name, model).as_str());
+        let Some(mut route) = sh.route(model).cloned() else { continue };
+        route.tenant = rec.get("tenant").and_then(Value::as_str).map(String::from);
+        let same_dir = dir.file_name().and_then(|n| n.to_str()) == Some(namespace_dir(&route, model).as_str());
         if !same_dir || identity_key(&identity(&route, model)) != identity_key(rec) {
             continue;
         }
@@ -729,7 +758,7 @@ impl Shared {
         }
         // the directory names route and model only: a changed upstream finds the old snapshot and is refused by the
         // worker, instead of quietly starting a second one
-        let dir = self.cfg.snapshot_dir.as_ref().map(|d| d.join(namespace_dir(&route.name, model)));
+        let dir = self.cfg.snapshot_dir.as_ref().map(|d| d.join(namespace_dir(route, model)));
         let core = Arc::new(NsCore {
             key: key.clone(),
             route: route.name.clone(),
@@ -1184,7 +1213,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         sh.stats.rejected.fetch_add(1, Relaxed);
         return (json_reply(400, error_body("invalid_request", "understudy routes by the request's model: the body must be a JSON object with a string model"), "error"), None);
     };
-    let Some(route) = sh.route(&model).cloned() else {
+    let Some(mut route) = sh.route(&model).cloned() else {
         sh.stats.rejected.fetch_add(1, Relaxed);
         return (json_reply(400, error_body("unknown_model", &format!("no upstream is configured for model {model:?}")), "error"), None);
     };
@@ -1192,6 +1221,9 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         // a chat or clef route builds its own call from the decoded request
         raw = d;
         client_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
+    }
+    if let Some(h) = &sh.cfg.tenant_header {
+        route.tenant = client_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(h)).map(|(_, v)| tenant_id(v.trim()));
     }
     let fwd = upstream_headers(&route, &client_headers);
     let mode = sh.cfg.mode;

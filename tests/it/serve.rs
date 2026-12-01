@@ -190,8 +190,8 @@ fn factory() -> ProxyFactory {
 
 fn routes(rune: &str, jev: &str) -> Vec<Route> {
     vec![
-        Route { name: "rune".into(), pattern: RUNE.into(), url: rune.into(), bearer: None, chat: None, clef: None },
-        Route { name: "jev".into(), pattern: "jev-*".into(), url: jev.into(), bearer: None, chat: None, clef: None },
+        Route { name: "rune".into(), pattern: RUNE.into(), url: rune.into(), bearer: None, chat: None, clef: None, tenant: None },
+        Route { name: "jev".into(), pattern: "jev-*".into(), url: jev.into(), bearer: None, chat: None, clef: None, tenant: None },
     ]
 }
 
@@ -1705,7 +1705,7 @@ fn chat_oracle() -> Handler {
 fn chat_server(mode: ServeMode, up: &Fake) -> Server {
     let mut c = config(mode, "http://127.0.0.1:9/unused", "http://127.0.0.1:9/unused");
     let spec = understudy::chat::ChatSpec::new(&format!("http://{}/v1", up.addr));
-    c.routes = vec![Route { name: "chat".into(), pattern: "chatm-*".into(), url: spec.url.clone(), bearer: Some("chat-key".into()), chat: Some(spec), clef: None }];
+    c.routes = vec![Route { name: "chat".into(), pattern: "chatm-*".into(), url: spec.url.clone(), bearer: Some("chat-key".into()), chat: Some(spec), clef: None, tenant: None }];
     start(c).unwrap()
 }
 
@@ -1801,7 +1801,7 @@ fn a_chat_route_follows_the_serve_response_limit_not_the_spec_default() {
         let mut c = config(ServeMode::Forward, "http://127.0.0.1:9/unused", "http://127.0.0.1:9/unused");
         c.max_response = 32 << 20;
         let spec = understudy::chat::ChatSpec::new(&format!("http://{}/v1", up.addr));
-        c.routes = vec![Route { name: "chat".into(), pattern: "chatm-*".into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None }];
+        c.routes = vec![Route { name: "chat".into(), pattern: "chatm-*".into(), url: spec.url.clone(), bearer: None, chat: Some(spec), clef: None, tenant: None }];
         start(c).unwrap()
     };
     let one = || json!({"urgent": {"type": "noul", "instructions": "Urgent?", "criteria": {"true": "yes", "false": "no"}}});
@@ -2357,6 +2357,99 @@ fn an_audit_is_kept_when_only_another_question_in_the_namespace_refits() {
     assert_eq!(held.len(), 1, "{held:?}");
     let q = &held[0]["questions"][0];
     assert_eq!(q["served"]["audit_counted"], true, "the audit still counts: {}", held[0]);
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- tenants on a shared route (#34) -----------------------------------------------------------------------------
+
+/// A lead that answers by tenant: tenant "a" (its key) calls "error" states the first option, tenant "b" the second.
+fn tenant_lead() -> Handler {
+    Arc::new(move |s: &Seen| {
+        let v: Value = serde_json::from_slice(&s.body).unwrap();
+        let err = v["state"].as_str().unwrap_or("").contains("error");
+        let b = s.headers.iter().any(|(k, v)| k == "authorization" && v == "Bearer tenant-b");
+        let pick_first = err != b;
+        let mut answers = Map::new();
+        for (name, q) in v["questions"].as_object().unwrap() {
+            let mut keys: Vec<&String> = q["criteria"].as_object().unwrap().keys().collect();
+            keys.sort();
+            let c = if pick_first { keys[0] } else { keys[keys.len() - 1] };
+            let p: Map<String, Value> = keys.iter().map(|k| ((*k).clone(), json!(if *k == c { 0.97 } else { 0.03 }))).collect();
+            answers.insert(name.clone(), json!({"type": "choice", "choice": c, "confidence": 0.97, "probabilities": p}));
+        }
+        reply(200, &[("content-type", "application/json")], serde_json::to_vec(&json!({"model": "m", "answers": answers, "usage": {}})).unwrap())
+    })
+}
+
+/// Teach `n` states as tenant `t`, then return how many of 30 fresh "error" states tenant `who` gets answered locally with
+/// the first option (what tenant a's lead says, and the opposite of what tenant b's says).
+fn tenant_run(srv: &Server, extra_a: &[(&str, &str)], extra_b: &[(&str, &str)]) -> (usize, usize) {
+    let ag = agent();
+    let mut r = Xoshiro::new(11);
+    for i in 0..220 {
+        let e = r.uniform() < 0.4;
+        let st = state_text(&mut r, e);
+        assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), extra_a).status, 200);
+        if i % 20 == 19 {
+            assert!(srv.wait_idle(Duration::from_secs(30)));
+        }
+    }
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    // tenant b's credentials are accepted by the lead once (a forwarded request), so the caller check passes
+    post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "zeta ok ok ok", spec()), extra_b);
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    let (mut local, mut a_label) = (0, 0);
+    for _ in 0..30 {
+        let st = state_text(&mut r, true);
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), extra_b);
+        if out.h("x-understudy") == Some("local") {
+            local += 1;
+            if out.json()["answers"]["decision"]["choice"] == "Héal ✨" {
+                a_label += 1;
+            }
+        }
+    }
+    (local, a_label)
+}
+
+#[test]
+fn without_a_tenant_header_tenants_on_one_route_share_learners() {
+    // by design (and documented): without --tenant-header, a route and model have one set of learners for every caller
+    let up = Fake::start(tenant_lead());
+    let srv = serve(ServeMode::Serve, &up, &up);
+    let (local, a_label) = tenant_run(&srv, &[("authorization", "Bearer tenant-a")], &[("authorization", "Bearer tenant-b")]);
+    // the reproduction: tenant b is answered locally with what tenant a's lead said
+    assert!(local >= 20 && a_label == local, "b got {local} local answers, {a_label} of them tenant a's label");
+}
+
+#[test]
+fn with_a_tenant_header_each_tenant_learns_and_is_answered_from_its_own_lead_answers() {
+    let up = Fake::start(tenant_lead());
+    let dir = tmp("tenants");
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.tenant_header = Some("x-tenant".into());
+    c.snapshot_dir = Some(dir.join("s"));
+    let srv = start(c).unwrap();
+    let a = [("authorization", "Bearer tenant-a"), ("x-tenant", "a")];
+    let b = [("authorization", "Bearer tenant-b"), ("x-tenant", "b")];
+    let (local, a_label) = tenant_run(&srv, &a, &b);
+    assert_eq!((local, a_label), (0, 0), "tenant b has its own learner, which has learned nothing yet");
+    assert_eq!(ns_list(&srv).len(), 2, "one namespace per tenant");
+    // tenant b's own traffic teaches it b's answers
+    let (local, a_label) = tenant_run(&srv, &b, &b);
+    assert!(local >= 20 && a_label == 0, "b: {local} local answers, {a_label} with tenant a's label");
+    srv.stop();
+    let dirs = std::fs::read_dir(dir.join("s")).unwrap().count();
+    assert_eq!(dirs, 2, "a snapshot per tenant");
+    // both restore at startup, and the tenant's raw header value is not written anywhere in them
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.tenant_header = Some("x-tenant".into());
+    c.snapshot_dir = Some(dir.join("s"));
+    let srv = start(c).unwrap();
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(ns_list(&srv).len(), 2);
+    assert!(ns_list(&srv).iter().all(|n| n["identity"]["tenant"].as_str().is_some_and(|t| t.len() == 16)));
     drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }

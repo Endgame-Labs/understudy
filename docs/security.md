@@ -98,6 +98,10 @@ callers.
   to decide who that is.
 - After a restart no caller has been accepted yet, so during a lead outage a route without its own key forwards (and fails)
   until the lead accepts the caller again; a route with its own key answers its graduated questions from the snapshot.
+- Learners are shared by every caller of a route and model: one tenant's traffic trains the answers another tenant gets
+  locally, and a snapshot holds every tenant's examples. If tenants may get different answers from the lead, or must not
+  share data at rest, run `serve` with `--tenant-header NAME` (one namespace and snapshot per tenant), or give each tenant its
+  own route or instance.
 - `--no-caller-check` turns the check off and answers every caller locally on every route. Use it only when every caller
   that can reach the listener is trusted.
 - Requests are limited in size, header count, connections, and time (see [limits](api.md#limits)), but those limits are

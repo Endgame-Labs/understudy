@@ -788,7 +788,9 @@ stops accepting, then waits (up to 30 s) for outstanding race lead calls and aud
 recorded as an audit and a training example; anything still running after that is logged as abandoned. The queued learning
 jobs are then processed and every namespace is saved.
 
-**Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration
+**Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration,
+plus, with `--tenant-header NAME`, a 16-hex hash of the request's value of that header (requests without it share the
+namespace without a tenant; its snapshot directory name adds the tenant hash to its own hash)
 (never its key), recorded in the saved snapshot. A snapshot directory is named by route and model only, so a snapshot whose recorded
 upstream or configuration differs is refused when the namespace loads (a clear error in `/status`, the log, and the capture
 line; the requests are forwarded and nothing is reused). A namespace is created by a 2xx upstream answer with an `answers`
