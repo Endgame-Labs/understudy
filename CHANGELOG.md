@@ -6,6 +6,12 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The README no longer lists OpenAI's Decisions API as a working lead (its adapter is planned), and `docs/api.md` no
+  longer describes the removed pass-through of unknown paths: any path but `/v1/systemone`, `/healthz`, and `/status` is a
+  404 and is never forwarded. (#20)
+
 ## [0.1.0] - 2026-12-01
 
 The first release that is not a preview. It fixes the ways `serve` could lose or corrupt what it learned, and closes two

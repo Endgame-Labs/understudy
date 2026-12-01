@@ -102,7 +102,7 @@ graduates, a question that cannot be learned stays on the lead.
    export TYPESAFE_BASE_URL=http://127.0.0.1:8787
    ```
 
-   The same works with [Fireworks Rune](docs/leads/fireworks-rune.md), [Cloudflare Clef](docs/leads/cloudflare-clef.md) and [OpenAI's Decisions API](docs/leads/openai-decisions.md) (and [TypeSafe Jev](docs/leads/typesafe-jev.md)).
+   The same works with [TypeSafe Jev](docs/leads/typesafe-jev.md), [Fireworks Rune](docs/leads/fireworks-rune.md), [Cloudflare Clef](docs/leads/cloudflare-clef.md), and OpenAI-compatible chat endpoints (the `chat` adapter). An adapter for [OpenAI's Decisions API](docs/leads/openai-decisions.md) is planned.
 
    Any HTTP client can send the same request with curl:
 
@@ -201,7 +201,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/bench
 | [docs/understudents/rules.md](docs/understudents/rules.md) | LLM-generated regex rules validated on held-out examples |
 | [docs/understudents/ladder.md](docs/understudents/ladder.md) | tiered evaluation ordered from cheapest to most expensive; the cheapest eligible tier answers |
 | [docs/understudents/auto.md](docs/understudents/auto.md) | per-question candidate racing and lead-only fallback |
-| [docs/leads/README.md](docs/leads/README.md) | per-lead setup pages: TypeSafe Jev, Fireworks Rune, Cloudflare Clef, OpenAI Decisions API |
+| [docs/leads/README.md](docs/leads/README.md) | per-lead setup pages: TypeSafe Jev, Fireworks Rune, Cloudflare Clef, and the planned OpenAI Decisions API adapter |
 | [docs/security.md](docs/security.md) | data Understudy sees and writes to disk, listener address, key handling |
 | [docs/install.md](docs/install.md) | install channels, checksum verification, container port and volume |
 | [docs/api.md](docs/api.md) | request and response schema, error passthrough, modes, flags, status endpoints, capture log, limits |

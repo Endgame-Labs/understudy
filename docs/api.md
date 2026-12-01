@@ -377,7 +377,7 @@ Upstream errors are never turned into 200s and never retried by the proxy:
 | 502, `upstream_response_too_large` | the upstream response was over `--max-response-mib` (default 256); never truncated |
 | 400, `invalid_request` | the body is not a JSON object with a string `model` |
 | 400, `unknown_model` | no route matches the model |
-| 404, `not_found` | any other path that has no upstream to pass it to (more than one route, no `--lead-url`, and no routed `model` in the body) |
+| 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `GET /healthz`, and `GET /status`; nothing is forwarded |
 | 400/408/413/431/501/505, `bad_request` | the request's own HTTP framing was refused (see [limits](#limits)) |
 | 503, `too_many_connections` | over `--max-conns`; carries `Retry-After: 1` |
 
@@ -432,7 +432,7 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--local-wait-ms` | 5 | how long a request waits for a busy namespace before it is forwarded |
 | `--queue` | 1024 | learning queue per namespace; when full jobs are dropped and counted |
 | `--save-every` | 200 | save snapshots every N learned requests (also when idle, and at shutdown on `SIGTERM` or `SIGINT`) |
-| `--timeout-secs` | 120 | upstream request timeout (for a passed-through stream, the longest wait for the next bytes) |
+| `--timeout-secs` | 120 | upstream request timeout |
 | `--max-conns` | 512 | concurrent connections (a thread each); more get a 503 |
 | `--max-body-mib` | 64 | largest request body |
 | `--max-response-mib` | 256 | largest upstream response relayed |
