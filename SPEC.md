@@ -759,9 +759,11 @@ the original bytes and header. Another coding is a 400.
 `X-Understudy-Key` or `Authorization: Bearer` (constant-time compare); otherwise a 401 `unauthorized` with
 `WWW-Authenticate: Bearer`, counted in `unauthorized`. `X-Understudy-Key` never goes upstream, nor does an `Authorization`
 that carried the listener key. On a route without its own key, `serve` and `race` answer locally only a caller whose
-`Authorization` value (or its absence), hashed with the route name, got a 2xx from the lead on that route within
-`--caller-check-secs` (default 600); a 401 or 403 revokes it, at most 100,000 are kept, and a refused local answer is
-forwarded and counted in `local_unverified` (`caller_unverified: true` in the capture line). `--no-caller-check` turns
+`Authorization` value (or its absence), hashed with the route name, model, and tenant, got a 2xx from the lead for that
+route, model, and tenant within `--caller-check-secs` (default 600). Every lead answer to the caller's request updates it,
+whether forwarded, audited, or `race`'s lead call: a 2xx accepts, and a 401 or 403 revokes at once. At most 100,000 are kept,
+and a refused local answer is forwarded and counted in `local_unverified` (`caller_unverified: true` in the capture line), in
+`serve` and `race` alike. `--no-caller-check` turns
 this off. A route with its own key answers every caller locally.
 
 **Forwarding is transparent.** The original request bytes go upstream once (no internal retries, no redirects: callers
@@ -822,7 +824,9 @@ jobs are then processed and every namespace is saved.
 
 **Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration,
 plus, with `--tenant-header NAME`, a 16-hex hash of the request's value of that header (requests without it share the
-namespace without a tenant; its snapshot directory name adds the tenant hash to its own hash)
+namespace without a tenant; its snapshot directory name adds the tenant hash to its own hash; a request with the header
+more than once is a 400 `invalid_request`, as is one without it under `--require-tenant`; at startup a tenant snapshot is
+restored only with `--tenant-header`, and one without a tenant only without `--require-tenant`)
 (never its key), recorded in the saved snapshot. A snapshot directory is named by route and model only, so a snapshot whose recorded
 upstream or configuration differs is refused when the namespace loads (a clear error in `/status`, the log, and the capture
 line; the requests are forwarded and nothing is reused). A namespace is created by a 2xx upstream answer with an `answers`

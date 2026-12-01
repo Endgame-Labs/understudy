@@ -362,8 +362,8 @@ Local answers change who checks a caller's credentials. Before enabling them:
 
 - Keep `--require-key-env` so only known callers reach the listener, and give the route its own lead key
   (`--route-key-env`) so callers hold no lead credentials ([Listener](security.md#listener), [Keys](security.md#keys)).
-- On a route without its own key, a caller is answered locally only if the lead accepted the same `Authorization` within
-  `--caller-check-secs` (600). Other callers are forwarded and counted in `local_unverified`, and their capture lines carry
+- On a route without its own key, a caller is answered locally only if the lead accepted the same `Authorization` for the
+  same model and tenant within `--caller-check-secs` (600), and a 401 or 403 from any lead call revokes it. Other callers are forwarded and counted in `local_unverified`, and their capture lines carry
   `caller_unverified: true`. After a restart, nothing is verified until the lead accepts each caller again
   ([Local answers and caller credentials](security.md#local-answers-and-caller-credentials)).
 - Audits send about one locally answered state in ten (`--audit-rate`) to the lead in the background. If the lead must not

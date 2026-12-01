@@ -428,7 +428,7 @@ request where some questions were answered: it is a 200 whose `errors` object li
 | 502, `upstream_unreachable` | a transport failure (connection refused, reset); `x-understudy: error`; callers should treat it as retryable |
 | 504, `upstream_unreachable` | the upstream timed out (`--timeout-secs`, default 120) |
 | 502, `upstream_response_too_large` | the upstream response was over `--max-response-mib` (default 256); never truncated |
-| 400, `invalid_request` | the body is not a JSON object with a string `model`, or a Decisions request went to a System One route (or a System One request to a Decisions route) |
+| 400, `invalid_request` | the body is not a JSON object with a string `model`, a Decisions request went to a System One route (or a System One request to a Decisions route), the `--tenant-header` header appears more than once, or it is missing under `--require-tenant` |
 | 400, `unknown_model` | no route matches the model |
 | 404, `not_found` | any path other than `POST /v1/systemone` (alias `/systemone`), `POST /v1/decisions` (alias `/decisions`), `GET /healthz`, and `GET /status`; nothing is forwarded |
 | 400/408/413/431/501/505, `bad_request` | the request's own HTTP framing was refused (see [limits](#limits)) |
@@ -494,9 +494,10 @@ answer went out is only logged; with no local answer, errors pass through unchan
 | `--read-deadline-secs` | 60 | total time to receive one request |
 | `--write-timeout-secs` | 30 | total time for the client to take a response |
 | `--require-key-env VAR` | off | require the listener key in `$VAR` on every request but `GET /healthz`, as `X-Understudy-Key: KEY` or `Authorization: Bearer KEY`; others get a 401 ([security](security.md#listener)) |
-| `--caller-check-secs` | 600 | on a route without its own key, answer a caller locally only if the lead accepted its `Authorization` within this many seconds ([security](security.md#local-answers-and-caller-credentials)) |
+| `--caller-check-secs` | 600 | on a route without its own key, answer a caller locally only if the lead accepted its `Authorization` for the same model and tenant within this many seconds; a 401 or 403 from any lead call for the caller revokes it ([security](security.md#local-answers-and-caller-credentials)) |
 | `--no-caller-check` | off | answer every caller locally on every route |
-| `--tenant-header NAME` | off | keep tenants apart: each value of this request header gets its own namespace, learners, and snapshot (requests without it share one); without it, all callers of a route and model share learners ([how it works](how-it-works.md#namespaces-and-learners)) |
+| `--tenant-header NAME` | off | keep tenants apart: each value of this request header gets its own namespace, learners, and snapshot (requests without it share one, and a request with it more than once is a 400); without it, all callers of a route and model share learners ([how it works](how-it-works.md#namespaces-and-learners), [security](security.md#tenants)) |
+| `--require-tenant` | off | with `--tenant-header`, refuse a request without the header (400) instead of giving it the shared namespace |
 
 A request header `x-understudy-group: G` makes the request's examples group `G` for cross-validation, so one game or
 conversation is never split across folds.

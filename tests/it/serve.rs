@@ -2261,6 +2261,129 @@ fn a_graduated_question_is_answered_locally_only_to_callers_the_lead_accepted() 
     }
 }
 
+/// A lead that accepts `Bearer good` until `revoked` is set, then refuses everyone with a 401.
+fn revocable_lead(revoked: Arc<std::sync::atomic::AtomicBool>) -> Handler {
+    let inner = checking_lead();
+    Arc::new(move |s: &Seen| if revoked.load(Ordering::SeqCst) { reply(401, &[("content-type", "application/json")], br#"{"error":"revoked"}"#.to_vec()) } else { inner(s) })
+}
+
+/// Teach a graduated learner to the caller `Bearer good` on the server.
+fn graduate_for_good(srv: &Server) {
+    let ag = agent();
+    let mut r = Xoshiro::new(4);
+    for i in 0..200 {
+        let e = r.uniform() < 0.35;
+        let st = state_text(&mut r, e);
+        assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), &[("authorization", "Bearer good")]).status, 200);
+        if i % 20 == 19 {
+            assert!(srv.wait_idle(Duration::from_secs(30)));
+        }
+    }
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    assert_eq!(learners(srv, "rune", RUNE)[0].1, "graduated");
+}
+
+#[test]
+fn a_401_from_an_audit_or_a_race_lead_call_revokes_the_caller_at_once() {
+    // #47: before, only a forwarded request's answer reached the caller cache, so a key revoked at the lead kept getting
+    // local answers for --caller-check-secs while audits and race lead calls came back 401
+    for mode in [ServeMode::Serve, ServeMode::Race] {
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let up = Fake::start(revocable_lead(revoked.clone()));
+        let mut c = config(mode, &up.url(), &up.url());
+        c.audit_rate = 1.0;
+        let srv = start(c).unwrap();
+        graduate_for_good(&srv);
+        let ag = agent();
+        let good = [("authorization", "Bearer good")];
+        let st = "alpha error error beta error";
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, st, spec()), &good);
+        assert_eq!((out.status, out.h("x-understudy")), (200, Some("local")), "{mode:?}: answered locally before the revocation");
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        revoked.store(true, Ordering::SeqCst);
+        // this request is answered locally (the lead is only asked afterwards), and the lead's 401 to its audit or race
+        // call revokes the caller
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, st, spec()), &good);
+        assert_eq!(out.status, 200, "{mode:?}");
+        assert!(srv.wait_idle(Duration::from_secs(10)));
+        for _ in 0..3 {
+            let out = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, st, spec()), &good);
+            assert_eq!((out.status, out.h("x-understudy")), (401, Some("lead")), "{mode:?}: a revoked caller gets the lead's refusal");
+        }
+        drop(srv);
+    }
+}
+
+#[test]
+fn race_counts_and_marks_a_local_answer_withheld_from_an_unverified_caller() {
+    // #47: `serve` counted these in local_unverified and the capture log; `race` did not
+    let up = Fake::start(checking_lead());
+    let dir = tmp("race-unverified");
+    let mut c = config(ServeMode::Race, &up.url(), &up.url());
+    c.capture = Some(dir.join("c.jsonl"));
+    let srv = start(c).unwrap();
+    graduate_for_good(&srv);
+    let ag = agent();
+    for extra in [&[("authorization", "Bearer stolen")][..], &[][..]] {
+        let bad = post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "alpha error error beta error", spec()), extra);
+        assert_eq!((bad.status, bad.h("x-understudy")), (401, Some("lead")));
+    }
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(srv.status()["local_unverified"], 2);
+    drop(srv);
+    let marked = capture_lines(&dir.join("c.jsonl")).iter().filter(|l| l["caller_unverified"] == true).count();
+    assert_eq!(marked, 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_lead_accepting_a_caller_for_one_model_or_tenant_does_not_verify_it_for_another() {
+    // #52: the caller cache was keyed by route and Authorization only, so a key the lead accepted for one model (or
+    // tenant) got local answers for every other graduated model (or tenant) on the route
+    const JEV: &str = "jev-1";
+    // the lead accepts each key for one model and tenant only
+    let allowed = [("Bearer a", RUNE, "t"), ("Bearer b", JEV, "t"), ("Bearer c", JEV, "u")];
+    let up = Fake::start(Arc::new(move |s: &Seen| {
+        let v: Value = serde_json::from_slice(&s.body).unwrap();
+        let h = |n: &str| s.headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or_default();
+        if allowed.iter().any(|(k, m, t)| h("authorization") == *k && v["model"] == *m && h("x-tenant") == *t) {
+            oracle(true, Duration::ZERO)(s)
+        } else {
+            reply(403, &[("content-type", "application/json")], br#"{"error":"forbidden"}"#.to_vec())
+        }
+    }));
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.routes = vec![Route { name: "lead".into(), pattern: "*".into(), url: up.url(), bearer: None, chat: None, clef: None, decisions: false, tenant: None }];
+    c.tenant_header = Some("x-tenant".into());
+    let srv = start(c).unwrap();
+    let ag = agent();
+    let mut r = Xoshiro::new(4);
+    // b graduates JEV for tenant t, and c for tenant u
+    for (key, tenant) in [("Bearer b", "t"), ("Bearer c", "u")] {
+        for i in 0..200 {
+            let e = r.uniform() < 0.35;
+        let st = state_text(&mut r, e);
+            assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(JEV, &st, spec()), &[("authorization", key), ("x-tenant", tenant)]).status, 200);
+            if i % 20 == 19 {
+                assert!(srv.wait_idle(Duration::from_secs(30)));
+            }
+        }
+    }
+    // a is accepted for RUNE under tenant t
+    assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, "zeta ok ok ok", spec()), &[("authorization", "Bearer a"), ("x-tenant", "t")]).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    let st = "alpha error error beta error";
+    let ask = |key: &str, tenant: &str| {
+        let out = post_with(&ag, srv.addr, "/v1/systemone", &request(JEV, st, spec()), &[("authorization", key), ("x-tenant", tenant)]);
+        (out.status, out.h("x-understudy").map(String::from))
+    };
+    assert_eq!(ask("Bearer b", "t"), (200, Some("local".into())), "the accepted caller, model, and tenant");
+    assert_eq!(ask("Bearer c", "u"), (200, Some("local".into())));
+    assert_eq!(ask("Bearer a", "t"), (403, Some("lead".into())), "accepted for another model");
+    assert_eq!(ask("Bearer b", "u"), (403, Some("lead".into())), "accepted for another tenant");
+    drop(srv);
+}
+
 #[test]
 fn a_route_with_its_own_key_answers_every_caller_locally_and_no_caller_check_turns_the_check_off() {
     let up = Fake::start(oracle(true, Duration::ZERO));
@@ -2450,6 +2573,89 @@ fn with_a_tenant_header_each_tenant_learns_and_is_answered_from_its_own_lead_ans
     assert!(srv.wait_idle(Duration::from_secs(10)));
     assert_eq!(ns_list(&srv).len(), 2);
     assert!(ns_list(&srv).iter().all(|n| n["identity"]["tenant"].as_str().is_some_and(|t| t.len() == 16)));
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_repeated_tenant_header_is_refused_and_nothing_is_forwarded() {
+    // #49: the namespace came from the first value while the lead got both, so it could answer for the second tenant
+    // into the first one's learners
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.tenant_header = Some("x-tenant".into());
+    let srv = start(c).unwrap();
+    let body = request(RUNE, "alpha error", spec());
+    for extra in ["X-Tenant: a\r\nX-Tenant: b\r\n", "X-Tenant: a\r\nx-tenant: a\r\n"] {
+        let r = raw_all(srv.addr, &json_post_wire(extra, &body));
+        assert!(head_of(&r).starts_with("http/1.1 400"), "{r}");
+        assert!(r.contains("appears more than once"), "{r}");
+    }
+    assert_eq!(post_with(&agent(), srv.addr, "/v1/systemone", &body, &[("x-tenant", "a")]).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(up.calls(), 1, "only the request with one tenant reached the lead");
+    assert_eq!(srv.status()["rejected"], 2);
+}
+
+#[test]
+fn require_tenant_refuses_a_request_without_the_tenant_header() {
+    // #51: without it, a request with no tenant header shares one namespace
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.tenant_header = Some("x-tenant".into());
+    c.require_tenant = true;
+    let srv = start(c).unwrap();
+    let body = request(RUNE, "alpha error", spec());
+    for extra in [&[][..], &[("x-tenant", " ")][..]] {
+        let out = post_with(&agent(), srv.addr, "/v1/systemone", &body, extra);
+        assert_eq!(out.status, 400, "{extra:?}");
+        assert!(String::from_utf8_lossy(&out.body).contains("the tenant header x-tenant is required"));
+    }
+    assert_eq!(post_with(&agent(), srv.addr, "/v1/systemone", &body, &[("x-tenant", "a")]).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(up.calls(), 1);
+    // the flag needs --tenant-header
+    assert!(Wrap::try_parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--require-tenant"]).is_err());
+    let w = Wrap::parse_from(["x", "--lead-url", "http://l.example/v1/systemone", "--tenant-header", "x-tenant", "--require-tenant"]);
+    assert!(w.a.config_with(&Config::default(), 0.1, factory()).unwrap().require_tenant);
+}
+
+#[test]
+fn tenant_snapshots_are_restored_only_when_tenants_are_told_apart() {
+    // #49: restarted without --tenant-header, tenant snapshots were restored into namespaces no request could match,
+    // and held --max-namespaces slots that the shared traffic then lacked
+    let up = Fake::start(oracle(true, Duration::ZERO));
+    let dir = tmp("tenant-restore");
+    let run = |tenant_header: Option<&str>, require: bool, max: usize| {
+        let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+        c.tenant_header = tenant_header.map(String::from);
+        c.require_tenant = require;
+        c.snapshot_dir = Some(dir.join("s"));
+        c.max_namespaces = max;
+        start(c).unwrap()
+    };
+    let srv = run(Some("x-tenant"), false, 10);
+    for t in [&[("x-tenant", "t1")][..], &[("x-tenant", "t2")][..], &[][..]] {
+        assert_eq!(post_with(&agent(), srv.addr, "/v1/systemone", &request(RUNE, "alpha error", spec()), t).status, 200);
+    }
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    srv.stop();
+    // without --tenant-header: only the shared snapshot comes back, and shared traffic has room with a cap of 1
+    let srv = run(None, false, 1);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let ns = ns_list(&srv);
+    assert_eq!(ns.len(), 1);
+    assert!(ns[0]["identity"]["tenant"].is_null());
+    assert_eq!(post(srv.addr, &request(RUNE, "alpha error", spec())).status, 200);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert_eq!(srv.status()["namespaces_refused"], 0);
+    srv.stop();
+    // with --require-tenant: only the two tenants come back
+    let srv = run(Some("x-tenant"), true, 10);
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    let ns = ns_list(&srv);
+    assert_eq!(ns.len(), 2);
+    assert!(ns.iter().all(|n| n["identity"]["tenant"].is_string()));
     drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -226,7 +226,8 @@ Callers do share learners. Every caller of a route and model trains the same lea
 snapshot holds every caller's examples together. Where several tenants share a route and the lead may answer them
 differently (per-tenant instructions, data, or fine-tunes), `--tenant-header NAME` keeps them apart: the header's value
 names the tenant, and each tenant has its own namespace, learners, and snapshot. Namespaces record only a hash of the
-value. Each tenant counts toward `--max-namespaces` (default 16), so raise it to the number of tenants per route and model.
+value. The header is taken as sent, so it partitions learning but does not authenticate the tenant; `--require-tenant` and
+a gateway that sets the header make it an identity ([Tenants](security.md#tenants)). Each tenant counts toward `--max-namespaces` (default 16), so raise it to the number of tenants per route and model.
 
 A **learner** is one question spec within a namespace. Its identity is the hash of the question's type, instructions, and
 criteria (criteria order does not matter). The caller's question *names* are not part of it, so two different names with

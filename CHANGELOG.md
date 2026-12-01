@@ -10,11 +10,33 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 - CI and `scripts/set-version` run `scripts/check-root`, which fails when the repository root holds a file or directory
   that is not on its allowlist, so a scratch file cannot reach a release commit again. (#46)
+- `--require-tenant`: with `--tenant-header`, a request without the tenant header is refused with a 400 instead of sharing
+  the namespace without a tenant. `docs/security.md` has a new Tenants section: the header partitions learning but is taken
+  as sent, and a gateway that strips it, authenticates the caller, and sets it makes it an identity. (#51)
 
 ### Removed
 
 - `h.txt`, a dump of live response headers from the Decisions adapter's verification, committed by mistake in the v0.3.0
   release commit. It held no credential. The v0.3.0 tag and its source archive still contain it. (#46)
+
+### Fixed
+
+- `--tenant-header`: a request with the header more than once is refused with a 400 `invalid_request`. Before, its
+  namespace came from the first value while the lead got every value, so the lead could answer for one tenant into
+  another's learners. (#49)
+- `--tenant-header`: at startup, a tenant's snapshot is restored only when `--tenant-header` is set, and one without a
+  tenant only when `--require-tenant` is not. Before, restarting without the flag restored tenant snapshots that no request
+  could match, and they held `--max-namespaces` slots. (#49)
+
+### Security
+
+- A 401 or 403 from the lead to a background audit (`serve`) or to `race`'s lead call now revokes the caller at once, as
+  one to a forwarded request did. Before, a key revoked at the lead kept getting local answers for up to
+  `--caller-check-secs` (600 s). `race` now also counts a local answer withheld from an unverified caller in
+  `local_unverified` and marks it `caller_unverified` in the capture log, as `serve` does. (#47)
+- The caller check is keyed by route, model, tenant, and `Authorization`, not route and `Authorization` only: the lead
+  accepting a key for one model or tenant no longer lets it get local answers for another. `docs/security.md` documents the
+  window and what the check does not model. (#52)
 
 ## [0.3.0] - 2026-12-01
 

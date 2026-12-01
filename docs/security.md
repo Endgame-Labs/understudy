@@ -8,6 +8,7 @@ traffic at it. For the modes referred to here see [how it works](how-it-works.md
 - [What it sends to the lead](#what-it-sends-to-the-lead)
 - [The listener](#listener)
 - [Local answers and caller credentials](#local-answers-and-caller-credentials)
+- [Tenants](#tenants)
 - [Keys](#keys)
 - [Recommended setup](#recommended-setup)
 
@@ -87,11 +88,24 @@ snapshots: a snapshot is a copy of your traffic.
 
 A local answer never reaches the lead, so the lead never checks the caller's credentials for it. On a route where the caller's
 `Authorization` is what the lead checks (a route without its own key), `serve` and `race` answer a caller locally only when the
-lead accepted the same `Authorization` value (or the same absence of one) on that route within the last
-`--caller-check-secs` (default 600). Any other caller is forwarded, and gets the lead's own answer or refusal; the request is
-counted in `local_unverified` in `/status` and marked `caller_unverified` in the capture log. A 401 or 403 from the lead
-revokes the caller at once. Only a hash of the route name and the header value is kept, in memory, for at most 100,000
-callers.
+lead accepted the same `Authorization` value (or the same absence of one) for the same route, model, and tenant within the
+last `--caller-check-secs` (default 600). Any other caller is forwarded, and gets the lead's own answer or refusal; the
+request is counted in `local_unverified` in `/status` and marked `caller_unverified` in the capture log. Every lead answer
+to a caller's request counts: a forwarded request, a background audit of a local answer, and the lead call `race` makes for
+every request. A 2xx accepts the caller again, and a 401 or 403 revokes it at once, so the caller's next request is
+forwarded. Only a hash of the route name, model, tenant, and header value is kept, in memory, for at most 100,000 callers.
+
+The check approximates the lead's own decision, and the approximation has limits:
+
+- It is a window, not a per-request check. A key the lead revokes keeps getting local answers until the lead next answers
+  one of its requests with a 401 or 403, or until `--caller-check-secs` passes, whichever comes first. In `serve` mode the
+  lead sees an audited request (about one in ten local answers, `--audit-rate`) or a forwarded one; in `race` mode it sees
+  every request, so the request in flight when the key is revoked still gets its local answer and the next one is
+  forwarded. Lower `--caller-check-secs` to shorten the window, at the cost of more forwarded requests.
+- It knows only what the lead decides per route, model, tenant, and `Authorization`. A lead that grants access by anything
+  else in the request (a resource named in the state, a header other than `Authorization`) is not modeled: an accepted
+  caller is answered locally for any state. Keep such a route in `shadow` or `forward` mode, or give it its own key and
+  decide who reaches the listener with a listener key.
 
 - A route with its own key (`--route-key-env`, `key_env`, `--lead-key-env`, or a Clef token) answers every caller locally: the
   lead never checks callers there, and anyone who can reach the listener can already use the route's key. Use a listener key
@@ -101,11 +115,35 @@ callers.
 - Learners are shared by every caller of a route and model: one tenant's traffic trains the answers another tenant gets
   locally, and a snapshot holds every tenant's examples. If tenants may get different answers from the lead, or must not
   share data at rest, run `serve` with `--tenant-header NAME` (one namespace and snapshot per tenant), or give each tenant its
-  own route or instance.
+  own route or instance. See [Tenants](#tenants) for what the header does and does not guarantee.
 - `--no-caller-check` turns the check off and answers every caller locally on every route. Use it only when every caller
   that can reach the listener is trusted.
 - Requests are limited in size, header count, connections, and time (see [limits](api.md#limits)), but those limits are
   protections against accidents, not a defence against a hostile network.
+
+## Tenants
+
+`--tenant-header NAME` partitions learning by the value of a request header. It does not establish who the tenant is:
+`serve` takes the value as the request sends it. Any caller that reaches the listener can send another tenant's value and
+be answered from that tenant's learners, or leave the header out and use the shared namespace.
+
+- A request with the header more than once is refused with a 400 `invalid_request` and is not forwarded, so the namespace
+  that learns an answer is always the tenant the lead saw.
+- `--require-tenant` refuses a request without the header (or with an empty value) with a 400, instead of giving it the
+  shared namespace. At startup, a snapshot without a tenant is then not restored. Without `--tenant-header`, no tenant
+  snapshot is restored.
+- On a route without its own key, the caller check includes the tenant: a caller the lead accepted as one tenant is not
+  answered locally as another until the lead accepts it as that tenant.
+
+For tenants that must not read each other's answers, put `serve` behind a gateway that you control and that:
+
+1. removes any copy of the tenant header the caller sent,
+2. authenticates the caller, and
+3. sets the tenant header from the authenticated identity.
+
+Then run `serve` with `--tenant-header NAME --require-tenant` and a listener key (`--require-key-env`) that only the gateway
+holds, so no request reaches `serve` without passing the gateway. Binding a tenant to a listener key inside `serve` is not
+supported.
 
 ## Keys
 

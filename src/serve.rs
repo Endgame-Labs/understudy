@@ -187,6 +187,10 @@ pub struct ServeArgs {
     /// flag, every caller of a route and model shares one set of learners.
     #[arg(long, value_name = "HEADER")]
     pub tenant_header: Option<String>,
+    /// Refuse a request without the `--tenant-header` header (400), instead of giving it the shared namespace. The header
+    /// is taken as sent: put `serve` behind a gateway that strips it from callers, authenticates them, and sets it.
+    #[arg(long, requires = "tenant_header")]
+    pub require_tenant: bool,
 }
 
 /// A way to build a namespace's `Proxy` (a fresh one, or the snapshot in the given directory) around the stash lead.
@@ -265,6 +269,8 @@ pub struct ServeConfig {
     pub caller_ttl: Option<Duration>,
     /// The request header that names a tenant (`--tenant-header`), if any.
     pub tenant_header: Option<String>,
+    /// Refuse requests without the tenant header (`--require-tenant`).
+    pub require_tenant: bool,
     pub factory: ProxyFactory,
     /// Called under a namespace's lock before each job and when idle: lets an `auto` proxy grow once the encoder is
     /// ready. True when it changed the proxy.
@@ -303,6 +309,7 @@ impl ServeConfig {
             listener_key: None,
             caller_ttl: Some(Duration::from_secs(600)),
             tenant_header: None,
+            require_tenant: false,
             factory,
             upgrade: None,
         }
@@ -416,6 +423,7 @@ impl ServeArgs {
         }
         c.caller_ttl = (!self.no_caller_check).then(|| Duration::from_secs(self.caller_check_secs));
         c.tenant_header = self.tenant_header.clone();
+        c.require_tenant = self.require_tenant;
         Ok(c)
     }
 }
@@ -563,6 +571,15 @@ fn restore_namespaces(sh: &Arc<Shared>) {
         let Some(model) = rec["model"].as_str() else { continue };
         let Some(mut route) = sh.route(model).cloned() else { continue };
         route.tenant = rec.get("tenant").and_then(Value::as_str).map(String::from);
+        // a tenant's snapshot only when tenants are told apart, and a shared one only when requests may lack a tenant:
+        // any other could never be matched by a request, and would hold a `--max-namespaces` slot
+        let matchable = match route.tenant {
+            Some(_) => sh.cfg.tenant_header.is_some(),
+            None => !sh.cfg.require_tenant,
+        };
+        if !matchable {
+            continue;
+        }
         let same_dir = dir.file_name().and_then(|n| n.to_str()) == Some(namespace_dir(&route, model).as_str());
         if !same_dir || identity_key(&identity(&route, model)) != identity_key(rec) {
             continue;
@@ -652,17 +669,19 @@ struct Shared {
     post: Mutex<Option<SyncSender<After>>>,
     /// Post-response work not yet finished.
     active: Arc<AtomicUsize>,
-    /// Callers whose credentials the lead accepted, and when: a hash of route name and `Authorization` value.
+    /// Callers whose credentials the lead accepted, and when: a hash of route, model, tenant, and `Authorization` value.
     callers: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
 /// Most remembered callers; past it, expired entries are dropped, then the oldest.
 const MAX_CALLERS: usize = 100_000;
 
-/// A caller as the lead sees it on a route: the route and the `Authorization` it sent (or none), hashed.
-fn caller_id(route: &Route, headers: &[(String, String)]) -> [u8; 32] {
+/// A caller as the lead sees it: the route, the model, the tenant (when tenants are told apart), and the `Authorization`
+/// it sent (or none), hashed. The lead's acceptance of a caller for one model or tenant says nothing about another.
+fn caller_id(route: &Route, model: &str, headers: &[(String, String)]) -> [u8; 32] {
     let auth = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join("\n");
-    Sha256::digest(format!("{}\0{auth}", route.name).as_bytes()).into()
+    let tenant = route.tenant.as_deref().unwrap_or("");
+    Sha256::digest(format!("{}\0{model}\0{tenant}\0{auth}", route.name).as_bytes()).into()
 }
 
 /// Equal strings, compared in time that depends only on their lengths.
@@ -709,7 +728,8 @@ impl Shared {
         self.callers.lock().unwrap_or_else(|e| e.into_inner()).get(caller).is_some_and(|t| t.elapsed() < ttl)
     }
 
-    /// Record what the lead said about a caller's credentials: a 2xx answer accepts them, a 401 or 403 revokes them.
+    /// Record what the lead said about a caller's credentials: a 2xx answer accepts them, a 401 or 403 revokes them. Every
+    /// lead answer to the caller's request counts: a forwarded request, an audit, and a `race` lead call.
     fn caller_seen(&self, route: &Route, caller: [u8; 32], status: u16) {
         if self.cfg.caller_ttl.is_none() || route.bearer.is_some() {
             return;
@@ -1261,11 +1281,22 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         client_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
     }
     if let Some(h) = &sh.cfg.tenant_header {
-        route.tenant = client_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(h)).map(|(_, v)| tenant_id(v.trim()));
+        let values: Vec<&str> = client_headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(h)).map(|(_, v)| v.trim()).collect();
+        // one value or none: with two, the lead may answer for a tenant other than the one whose learners would learn it
+        if values.len() > 1 {
+            sh.stats.rejected.fetch_add(1, Relaxed);
+            return (json_reply(400, error_body("invalid_request", &format!("the tenant header {h} appears more than once; send it once")), "error"), None);
+        }
+        let value = values.first().copied().filter(|v| !v.is_empty());
+        if value.is_none() && sh.cfg.require_tenant {
+            sh.stats.rejected.fetch_add(1, Relaxed);
+            return (json_reply(400, error_body("invalid_request", &format!("the tenant header {h} is required")), "error"), None);
+        }
+        route.tenant = value.map(tenant_id);
     }
     let fwd = upstream_headers(&route, &client_headers);
     let mode = sh.cfg.mode;
-    let caller = caller_id(&route, &client_headers);
+    let caller = caller_id(&route, &model, &client_headers);
     let local_ok = sh.may_answer_locally(&route, &caller);
     let parsed = Arc::new(parsed);
     let mut entry = Map::new();
@@ -1306,8 +1337,12 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         entry.insert("race_id".into(), json!(rid));
         loop {
             match r.rx.recv() {
-                Ok(Ev::Local(ans, took)) => {
+                Ok(Ev::Local(ans, took, withheld)) => {
                     local_ms = Some(took);
+                    if withheld {
+                        sh.stats.local_unverified.fetch_add(1, Relaxed);
+                        entry.insert("caller_unverified".into(), json!(true));
+                    }
                     let Some((body, preds, served)) = ans else { continue };
                     sh.stats.local.fetch_add(1, Relaxed);
                     sh.stats.race_local.fetch_add(1, Relaxed);
@@ -1326,7 +1361,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                     let (shf, route2, model2, parsed2, qi2, group2) = (sh.clone(), route.clone(), model.clone(), parsed.clone(), qi.clone(), group.clone());
                     let (rx, t_lead) = (r.rx, r.started);
                     std::thread::spawn(move || {
-                        race_finish(&shf, route2, model2, rx, t_lead, parsed2, qi2, group2, served, rid, local_ms);
+                        race_finish(&shf, route2, model2, rx, t_lead, parsed2, qi2, group2, served, rid, local_ms, caller);
                         shf.active.fetch_sub(1, Relaxed);
                     });
                     let (sh2, dec) = (sh.clone(), route.decisions);
@@ -1360,7 +1395,15 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
         sh.stats.race_lead.fetch_add(1, Relaxed);
         entry.insert("local_ms".into(), json!(local_ms));
     }
-    let race_infos = raced.take().map(|r| r.infos);
+    // the lead answered first, for a caller it has not accepted: whether a local answer was withheld from them is known
+    // once the local computation ends, which the post-response work waits for (the response does not)
+    let mut pending_local: Option<Receiver<Ev>> = None;
+    let race_infos = raced.take().map(|r| {
+        if !local_ok && local_ms.is_none() {
+            pending_local = Some(r.rx);
+        }
+        r.infos
+    });
 
     // serve: answer locally when every question may be (race falls back to this past `--race-max-inflight`)
     let mut infos: Option<Vec<QInfo>> = race_infos;
@@ -1400,7 +1443,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
                 }
                 sh.log(entry);
                 if audit {
-                    spawn_audit(&sh, route2, model, raw, parsed, qi, fwd, group, served);
+                    spawn_audit(&sh, route2, model, raw, parsed, qi, fwd, group, served, caller);
                 }
             }));
             return (resp, after);
@@ -1437,6 +1480,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
             let resp = json_reply(status, error_body(if too_large { "upstream_response_too_large" } else { "upstream_unreachable" }, &msg), "error");
             let sh2 = sh.clone();
             let after = work(sh, Box::new(move || {
+                note_withheld(&sh2, pending_local, &mut entry);
                 let qs = infos.unwrap_or_else(|| question_infos(&parsed));
                 entry.insert("questions".into(), json!(basic_questions(&qs)));
                 sh2.log(entry);
@@ -1452,6 +1496,7 @@ fn handle(sh: &Arc<Shared>, rq: http::Request) -> Handled {
     let (sh2, route2) = (sh.clone(), route);
     let after = work(sh, Box::new(move || {
         let sh = sh2;
+        note_withheld(&sh, pending_local, &mut entry);
         let infos = infos.unwrap_or_else(|| question_infos(&parsed));
         // an encoded response (the caller asked for gzip, say) is relayed as it came; learning reads a decoded copy
         let (body, unreadable) = match plain_response(&headers, &body, sh.cfg.max_response) {
@@ -1556,8 +1601,9 @@ fn decode_body(encoding: Option<&str>, raw: &[u8], max: usize) -> Result<Option<
 
 /// What the race's two threads report to the request thread.
 enum Ev {
-    /// The local answer when every question may be answered locally (None otherwise), and the ms it took.
-    Local(Option<(Vec<u8>, Vec<QPred>, Served)>, f64),
+    /// The local answer when every question may be answered locally (None otherwise), the ms it took, and whether a
+    /// local answer was withheld because the lead has not accepted the caller (who is forwarded instead).
+    Local(Option<(Vec<u8>, Vec<QPred>, Served)>, f64, bool),
     /// The lead call's result and the ms it took.
     Lead(Result<Upstream, UpErr>, f64),
 }
@@ -1590,18 +1636,34 @@ impl Race {
             let (sh, route, model, parsed, infos) = (sh.clone(), route.clone(), model.to_string(), parsed.clone(), infos.clone());
             std::thread::spawn(move || {
                 let t = Instant::now();
-                let ans = if local_ok { try_local(&sh, &route, &model, &parsed, &infos) } else { None };
-                let _ = tx.send(Ev::Local(ans, ms(t.elapsed())));
+                let ans = try_local(&sh, &route, &model, &parsed, &infos);
+                let withheld = !local_ok && ans.is_some();
+                let _ = tx.send(Ev::Local(if local_ok { ans } else { None }, ms(t.elapsed()), withheld));
             });
         }
         Race { rx, started, infos }
     }
 }
 
+/// `race`, when the lead answered a caller it had not accepted before the local computation ended: wait for it, and count
+/// and mark the request as `local_unverified` when a local answer was withheld, as `serve` does.
+fn note_withheld(sh: &Shared, pending: Option<Receiver<Ev>>, entry: &mut Map<String, Value>) {
+    let Some(rx) = pending else { return };
+    while let Ok(ev) = rx.recv() {
+        if let Ev::Local(_, _, withheld) = ev {
+            if withheld {
+                sh.stats.local_unverified.fetch_add(1, Relaxed);
+                entry.insert("caller_unverified".into(), json!(true));
+            }
+            return;
+        }
+    }
+}
+
 /// A local answer was returned: wait for the lead call, which is only an audit and a learning example now (never
 /// returned). A lead error is logged and nothing else.
 #[allow(clippy::too_many_arguments)]
-fn race_finish(sh: &Arc<Shared>, route: Route, model: String, rx: Receiver<Ev>, started: Instant, parsed: Arc<Value>, infos: Vec<QInfo>, group: Option<String>, served: Served, rid: u64, local_ms: Option<f64>) {
+fn race_finish(sh: &Arc<Shared>, route: Route, model: String, rx: Receiver<Ev>, started: Instant, parsed: Arc<Value>, infos: Vec<QInfo>, group: Option<String>, served: Served, rid: u64, local_ms: Option<f64>, caller: [u8; 32]) {
     let (r, took) = loop {
         match rx.recv() {
             Ok(Ev::Lead(r, took)) => break (r, took),
@@ -1615,7 +1677,7 @@ fn race_finish(sh: &Arc<Shared>, route: Route, model: String, rx: Receiver<Ev>, 
     entry.insert("routed".into(), json!("local"));
     entry.insert("local_ms".into(), json!(local_ms));
     entry.insert("lead_ms".into(), json!(took));
-    complete_audit(sh, route, model, r, took, parsed, infos, group, served, entry);
+    complete_audit(sh, route, model, r, took, parsed, infos, group, served, entry, caller);
 }
 
 /// `serve` mode's local answer: the response bytes, the predictions and what was served, when every question is a
@@ -1672,7 +1734,7 @@ fn try_local(sh: &Arc<Shared>, route: &Route, model: &str, req: &Value, infos: &
 /// Audit a local answer: send the same request to the lead in the background and learn from (and audit against)
 /// its answer. At most `max_audits` run at once; the rest are skipped.
 #[allow(clippy::too_many_arguments)]
-fn spawn_audit(sh: &Arc<Shared>, route: Route, model: String, raw: Vec<u8>, parsed: Arc<Value>, infos: Vec<QInfo>, fwd: Vec<(String, String)>, group: Option<String>, served: Served) {
+fn spawn_audit(sh: &Arc<Shared>, route: Route, model: String, raw: Vec<u8>, parsed: Arc<Value>, infos: Vec<QInfo>, fwd: Vec<(String, String)>, group: Option<String>, served: Served, caller: [u8; 32]) {
     if sh.audits_inflight.fetch_add(1, Relaxed) >= sh.cfg.max_audits {
         sh.audits_inflight.fetch_sub(1, Relaxed);
         sh.stats.audits_skipped.fetch_add(1, Relaxed);
@@ -1686,7 +1748,7 @@ fn spawn_audit(sh: &Arc<Shared>, route: Route, model: String, raw: Vec<u8>, pars
         let mut entry = Map::new();
         entry.insert("mode".into(), json!("serve"));
         entry.insert("routed".into(), json!("lead"));
-        complete_audit(&sh, route, model, r, ms(t.elapsed()), parsed, infos, group, served, entry);
+        complete_audit(&sh, route, model, r, ms(t.elapsed()), parsed, infos, group, served, entry, caller);
         // released only once the audit is queued (or logged): until then it is outstanding work for `wait_idle` and
         // shutdown, never a gap between the lead's answer and the learning queue
         sh.audits_inflight.fetch_sub(1, Relaxed);
@@ -1694,9 +1756,10 @@ fn spawn_audit(sh: &Arc<Shared>, route: Route, model: String, raw: Vec<u8>, pars
 }
 
 /// Finish a background audit's capture entry and queue it as a learning job (an upstream error is only logged).
-/// `entry` already holds the caller's `mode`, `routed` and any extra fields.
+/// `entry` already holds the caller's `mode`, `routed` and any extra fields. The lead's status is what it said about the
+/// caller's credentials too: a 401 or 403 revokes them at once, so the caller's next request is forwarded.
 #[allow(clippy::too_many_arguments)]
-fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstream, UpErr>, took_ms: f64, parsed: Arc<Value>, infos: Vec<QInfo>, group: Option<String>, served: Served, mut entry: Map<String, Value>) {
+fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstream, UpErr>, took_ms: f64, parsed: Arc<Value>, infos: Vec<QInfo>, group: Option<String>, served: Served, mut entry: Map<String, Value>, caller: [u8; 32]) {
     entry.insert("ts".into(), json!(iso_now()));
     entry.insert("kind".into(), json!("audit"));
     entry.insert("model".into(), json!(model));
@@ -1704,6 +1767,7 @@ fn complete_audit(sh: &Arc<Shared>, route: Route, model: String, r: Result<Upstr
     entry.insert("upstream_ms".into(), json!(took_ms));
     match r {
         Ok(u) => {
+            sh.caller_seen(&route, caller, u.status);
             entry.insert("status".into(), json!(u.status));
             let body = match plain_response(&u.headers, &u.body, sh.cfg.max_response) {
                 Ok(b) => b.into_owned(),
