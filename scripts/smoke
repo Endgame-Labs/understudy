@@ -54,5 +54,6 @@ ep() { PATH="$work/stub:$PATH" sh "$root/docker/entrypoint.sh" "$@" 2>/dev/null;
 [ "$(ep --require-key-env K --lead-url u)" = "serve --bind 0.0.0.0:8787 --require-key-env K --lead-url u" ]
 [ "$(ep --bind 0.0.0.0:9 --lead-url u)" = "serve --bind 0.0.0.0:9 --lead-url u" ]
 [ "$(ep --version)" = "--version" ]
+[ "$(ep demo run)" = "demo run" ]
 
 step "ok"

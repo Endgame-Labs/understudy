@@ -678,6 +678,15 @@ it learns from every forward and keeps auditing after graduation. Its state is a
   absolute `Location`s); the bearer token is sent only to the first origin, never to a redirect target on another one.
   Temp files are created exclusively (never through a pre-planted symlink), and error messages print URLs without
   their query, fragment, or credentials. Prints the model directory on stdout.
+- `understudy demo run [--bind 127.0.0.1:8787] [--requests N] [--keep-running]`, `understudy demo lead [--bind
+  127.0.0.1:8790]`, `understudy demo send [--to http://127.0.0.1:8787] [--requests N] [--key-env VAR]`: the demo
+  (`src/demo.rs`). The binary embeds `data/output_kind` (question, items with ground truth, Rune's recorded answers). `lead`
+  answers `POST /v1/systemone` for those states from the recorded answers (every question of the request gets the state's
+  answer; another state is a 404 `unknown_state`); `send` posts the 600 states in order with model `demo-lead` and question
+  name `output_kind`, and prints a JSON summary (requests, answered by the lead and locally, errors, first local request,
+  local agreement with the recorded answers, and accuracy against ground truth with and without Understudy); `run` starts
+  the lead on a free loopback port and an in-memory `serve` (mode `serve`, `keywords`, default graduation settings) in one
+  process, sends the traffic, and prints progress and the summary.
 - `understudy model status`: prints the resolved model directory, its revision and pinned revision, and `ok`,
   `MISSING` or `MISMATCH` for each file. It hashes ~1.5 GB (a few seconds); exits 1 unless all three match. It
   follows the same lookup as loading, including `EG2_MODEL_DIR` (revision unknown).

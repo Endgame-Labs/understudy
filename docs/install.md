@@ -59,7 +59,7 @@ docker run -p 127.0.0.1:8787:8787 -e UNDERSTUDY_KEY -v understudy-data:/data \
 The entrypoint runs `understudy serve`, so arguments that start with a flag such as `--lead-url` go to `serve`. With
 `--require-key-env` it listens on `0.0.0.0:8787`. Without it, it listens on `127.0.0.1:8787` inside the container, which a
 published port cannot reach, and prints how to change that; `--bind 0.0.0.0:8787` listens on every interface with no
-listener key. A first argument of `-V`, `--version`, `-h`, `--help`, or a subcommand (`replay`, `judge`, `train`, `serve`, `model`, `status`, or `help`) runs the binary with the arguments unchanged. To check the version:
+listener key. A first argument of `-V`, `--version`, `-h`, `--help`, or a subcommand (`replay`, `judge`, `train`, `serve`, `model`, `status`, `demo`, or `help`) runs the binary with the arguments unchanged. To check the version:
 
 ```bash
 docker run --rm ghcr.io/endgame-labs/understudy:latest --version
@@ -69,7 +69,7 @@ docker run --rm ghcr.io/endgame-labs/understudy:latest --version
 |---|---|
 | Port | `8787` (the HTTP listener) |
 | Volume | `/data` (snapshots and state; mount a named volume or a host directory so a restart keeps what was learned) |
-| Arguments | the same as `understudy serve`; see the [API](api.md#modes-and-serve-options) |
+| Arguments | the same as `understudy serve`; see the [API](api.md#modes-and-serve-options). `demo run` runs the [demo](getting-started.md) |
 | Tags | `latest` follows the latest release, `preview` the latest pre-release; versioned tags (`0.1.0`) match release tags |
 | Stop | `docker stop` sends `SIGTERM`, and Understudy saves its snapshots before it exits. Shutdown can wait up to 30 s for outstanding lead calls, so give it more than Docker's default 10 s: `docker stop -t 45`, or `--stop-timeout 45` on `docker run` |
 

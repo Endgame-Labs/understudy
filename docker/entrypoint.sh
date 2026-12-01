@@ -25,7 +25,7 @@ case "${1:-}" in
   serve)
     shift
     serve "$@" ;;
-  -V|--version|-h|--help|replay|judge|train|model|status|help)
+  -V|--version|-h|--help|replay|judge|train|model|status|demo|help)
     exec understudy "$@" ;;
 esac
 serve "$@"
