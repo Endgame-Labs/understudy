@@ -1748,8 +1748,7 @@ fn a_restart_in_serve_mode_keeps_what_shadow_mode_learned() {
     let mut c = config(ServeMode::Serve, &up.url(), &up.url());
     c.snapshot_dir = Some(dir.join("s"));
     let srv = start(c).unwrap();
-    // the first request builds the namespace from the snapshot (and is forwarded); then the restored learner serves
-    post(srv.addr, &request(RUNE, "alpha error error beta error", spec()));
+    // the namespace is restored from the snapshot at startup
     assert!(srv.wait_idle(Duration::from_secs(10)));
     let calls = up.calls();
     let out = post(srv.addr, &request(RUNE, "alpha error error beta error", spec()));
@@ -2011,6 +2010,51 @@ fn a_response_in_an_unreadable_coding_is_relayed_and_logged_as_not_learned() {
     assert!(srv.wait_idle(Duration::from_secs(10)));
     let line = capture_lines(&dir.join("capture.jsonl")).into_iter().next().unwrap();
     assert!(line["learning"].as_str().unwrap().contains("\"br\" can't be read"), "{line}");
+    drop(srv);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- restart during a lead outage (#15) ----------------------------------------------------------------------------
+
+#[test]
+fn a_restart_during_a_lead_outage_answers_graduated_questions_from_the_snapshot() {
+    let healthy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (h, inner) = (healthy.clone(), oracle(true, Duration::ZERO));
+    let up = Fake::start(Arc::new(move |s: &Seen| {
+        if h.load(Ordering::SeqCst) { inner(s) } else { reply(503, &[("content-type", "application/json"), ("retry-after", "5")], br#"{"error":"down"}"#.to_vec()) }
+    }));
+    let dir = tmp("outage");
+    let mut c = config(ServeMode::Shadow, &up.url(), &up.url());
+    c.snapshot_dir = Some(dir.join("s"));
+    let srv = start(c).unwrap();
+    teach(&srv, RUNE, 200, 4, &spec);
+    assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
+    srv.stop();
+    // the lead goes down, and the proxy restarts in serve mode before it has seen a single lead answer
+    healthy.store(false, Ordering::SeqCst);
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.snapshot_dir = Some(dir.join("s"));
+    let srv = start(c).unwrap();
+    assert!(srv.wait_idle(Duration::from_secs(10)), "the snapshot loads at startup");
+    assert_eq!(learners(&srv, "rune", RUNE)[0].1, "graduated");
+    let calls = up.calls();
+    let out = post(srv.addr, &request(RUNE, "alpha error error beta error", spec()));
+    assert_eq!((out.status, out.h("x-understudy")), (200, Some("local")), "a graduated question is answered during the outage");
+    assert_eq!(up.calls(), calls, "without a lead call");
+    // what the learners don't know is still forwarded, and the outage passes through
+    let other = json!({"other": choice("Which colour?", &[("red", "warm"), ("blue", "cool")])});
+    let out = post(srv.addr, &request(RUNE, "alpha error error beta error", other));
+    assert_eq!((out.status, out.h("x-understudy"), out.h("retry-after")), (503, Some("lead"), Some("5")));
+    let out = post(srv.addr, &request("jev-2", "alpha error error beta error", spec()));
+    assert_eq!((out.status, out.h("x-understudy")), (503, Some("lead")), "a model with no snapshot is forwarded");
+    drop(srv);
+    // a snapshot whose route now points elsewhere is not restored: it waits for that route's first answer, as before
+    let other_up = Fake::start(oracle(true, Duration::ZERO));
+    let mut c = config(ServeMode::Serve, &other_up.url(), &up.url());
+    c.snapshot_dir = Some(dir.join("s"));
+    let srv = start(c).unwrap();
+    assert!(srv.wait_idle(Duration::from_secs(10)));
+    assert!(ns_list(&srv).is_empty(), "nothing restored for a changed upstream: {:?}", ns_list(&srv));
     drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }

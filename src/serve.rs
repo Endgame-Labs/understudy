@@ -465,6 +465,36 @@ fn identity_key(id: &Value) -> String {
     ["route", "model", "upstream", "config_hash"].iter().map(|k| id[k].as_str().unwrap_or("")).collect::<Vec<_>>().join("|")
 }
 
+/// A namespace's snapshot directory under `--snapshot-dir`: route and model, and a hash of both.
+fn namespace_dir(route: &str, model: &str) -> String {
+    format!("{}__{}-{}", slug(route), slug(model), &hex(&Sha256::digest(format!("{route}|{model}").as_bytes()))[..8])
+}
+
+/// At startup, load the namespaces whose snapshots are in `--snapshot-dir`, so learners that graduated before a restart
+/// answer before the lead has answered anything (during a lead outage, for example). A snapshot is restored only when
+/// the route its model is routed to now has the identity the snapshot recorded (route, model, upstream, and
+/// configuration hash), and only up to `--max-namespaces`; any other is left for the first lead answer, as before. The
+/// snapshots load on the namespaces' own worker threads, so startup does not wait for them.
+fn restore_namespaces(sh: &Arc<Shared>) {
+    let Some(root) = sh.cfg.snapshot_dir.as_ref() else { return };
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| crate::snapshot::exists(p)).collect();
+    dirs.sort();
+    for dir in dirs {
+        let Ok(meta) = crate::snapshot::read_meta(&dir) else { continue };
+        let Some(rec) = meta.get("lead").and_then(|l| l.get("namespace")).filter(|n| n.is_object()) else { continue };
+        let Some(model) = rec["model"].as_str() else { continue };
+        let Some(route) = sh.route(model).cloned() else { continue };
+        let same_dir = dir.file_name().and_then(|n| n.to_str()) == Some(namespace_dir(&route.name, model).as_str());
+        if !same_dir || identity_key(&identity(&route, model)) != identity_key(rec) {
+            continue;
+        }
+        if sh.namespace(&route, model).is_some() {
+            eprintln!("understudy serve: restoring {} for model {model} from {}", route.name, dir.display());
+        }
+    }
+}
+
 /// One upstream/model's learners: the `Proxy` is built by the worker (loading a snapshot can take a while), so it is
 /// None until then; a request that finds it busy or missing is forwarded.
 struct NsCore {
@@ -592,7 +622,7 @@ impl Shared {
         }
         // the directory names route and model only: a changed upstream finds the old snapshot and is refused by the
         // worker, instead of quietly starting a second one
-        let dir = self.cfg.snapshot_dir.as_ref().map(|d| d.join(format!("{}__{}-{}", slug(&route.name), slug(model), &hex(&Sha256::digest(format!("{}|{model}", route.name).as_bytes()))[..8])));
+        let dir = self.cfg.snapshot_dir.as_ref().map(|d| d.join(namespace_dir(&route.name, model)));
         let core = Arc::new(NsCore {
             key: key.clone(),
             route: route.name.clone(),
@@ -1827,6 +1857,9 @@ pub fn start(cfg: ServeConfig) -> Result<Server> {
                 .expect("spawn post thread")
         })
         .collect();
+    if shared.cfg.mode != ServeMode::Forward {
+        restore_namespaces(&shared);
+    }
     let sh = shared.clone();
     let handler: http::Handler = Arc::new(move |rq| handle(&sh, rq));
     let listener = http::listen(&bind, max_conns, limits, handler).map_err(|e| anyhow!("binding {bind}: {e}"))?;

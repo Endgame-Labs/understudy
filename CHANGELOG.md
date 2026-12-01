@@ -13,6 +13,9 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ### Changed
 
+- `serve` restores the namespaces in `--snapshot-dir` at startup when their recorded route, model, upstream, and
+  configuration match the current routes. Graduated questions are answered locally from the first request after a
+  restart, including during a lead outage; before, a namespace loaded only on its first successful lead answer. (#15)
 - The snapshot format is `understudy-snapshot/2`: each save writes its fits to a new `fits.<gen>` directory named in
   `snapshot.json`. Version 1 snapshots still load and are rewritten in the new format at the next save. (#16)
 

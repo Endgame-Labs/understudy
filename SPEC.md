@@ -768,8 +768,9 @@ jobs are then processed and every namespace is saved.
 **Namespaces and limits.** A namespace is route name + model + normalized upstream URL + a hash of the route's configuration
 (never its key), recorded in the saved snapshot. A snapshot directory is named by route and model only, so a snapshot whose recorded
 upstream or configuration differs is refused when the namespace loads (a clear error in `/status`, the log, and the capture
-line; the requests are forwarded and nothing is reused). A namespace exists only after a 2xx upstream answer with an `answers`
-object for that model; `--max-namespaces` (default 16) and `--max-learners` per namespace (default 256) cap them, and beyond
+line; the requests are forwarded and nothing is reused). A namespace is created by a 2xx upstream answer with an `answers`
+object for that model, or at startup (in every mode but `forward`) from a snapshot under `--snapshot-dir` whose recorded
+identity matches the route its model is routed to now (loaded on the namespace's worker, so startup does not wait); `--max-namespaces` (default 16) and `--max-learners` per namespace (default 256) cap them, and beyond
 a cap a request is forward-only and counted (`namespaces_refused`, `learners_refused`). A request has `--read-deadline-secs`
 (default 60) in total to send its headers and body and a response `--write-timeout-secs` (default 30) to be taken; more than
 32 trailers is refused. Framing is strict: duplicate or conflicting `Content-Length`, `Transfer-Encoding` with
