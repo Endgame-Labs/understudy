@@ -130,6 +130,10 @@ enum DemoCmd {
         /// Send `X-Understudy-Key: KEY` with the value of this environment variable (for a proxy with `--require-key-env`).
         #[arg(long, value_name = "ENV_VAR")]
         key_env: Option<String>,
+        /// Requests per second, at most (0: each as soon as the previous one is answered). A burst faster than the
+        /// proxy learns graduates the question later in the stream.
+        #[arg(long, default_value_t = 200.0)]
+        rate: f64,
     },
 }
 
@@ -566,12 +570,12 @@ fn main() -> Result<()> {
             let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM])?;
             signals.forever().next();
         }
-        Cmd::Demo(DemoCmd::Send { to, requests, key_env }) => {
+        Cmd::Demo(DemoCmd::Send { to, requests, key_env, rate }) => {
             let headers = match key_env {
                 Some(v) => vec![("x-understudy-key".to_string(), std::env::var(&v).with_context(|| format!("--key-env {v}: not set"))?)],
                 None => vec![],
             };
-            let s = understudy::demo::send(&to, requests, &headers, |s| {
+            let s = understudy::demo::send_at(&to, requests, &headers, Some(rate), |s| {
                 if s.sent % 50 == 0 {
                     eprintln!("understudy demo: {:>3} requests: {:>3} answered by the lead, {:>3} locally", s.sent, s.lead, s.local);
                 }

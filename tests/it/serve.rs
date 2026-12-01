@@ -2708,3 +2708,57 @@ fn tenant_snapshots_are_restored_only_when_tenants_are_told_apart() {
     drop(srv);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// ---- refits off the serving lock (#44) ---------------------------------------------------------------------------
+
+/// A rules LLM that takes `delay` to answer, so the refit that asks it is slow; it proposes "error" -> the first option.
+struct SlowLlm {
+    delay: Duration,
+    calls: Arc<AtomicU64>,
+}
+
+impl understudy::rules::RulesLlm for SlowLlm {
+    fn complete(&self, _: &Value) -> anyhow::Result<String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        Ok(r#"{"rules": [{"pattern": "(?i)\\berror\\b", "label": "Héal ✨", "why": "the word error"}], "default": "Tune up"}"#.into())
+    }
+}
+
+#[test]
+fn a_slow_refit_does_not_hold_the_namespace_from_requests() {
+    // #44: the learning thread held the namespace for the whole refit, so every request in the meantime found it busy and
+    // was forwarded (local_busy), even when the question had graduated. A refit that takes 600 ms (its rules LLM call):
+    let calls = Arc::new(AtomicU64::new(0));
+    let c2 = calls.clone();
+    let factory: ProxyFactory = Arc::new(move |_, lead| {
+        let enc: Arc<dyn Encoder> = Arc::new(NoEncoder);
+        let mut s = Settings::default();
+        s.fit.understudent = UnderstudentKind::Rules;
+        s.fit.min_examples = 40;
+        s.refit_every = 40;
+        s.audit_rate = 0.0;
+        let fz = Featurizer::for_understudent(UnderstudentKind::Rules, None, None, None, enc.hidden())?;
+        let mut p = Proxy::new(s, fz, enc, Some(lead));
+        p.rules = Some(Arc::new(understudy::rules::RulesClient::new(Box::new(SlowLlm { delay: Duration::from_millis(600), calls: c2.clone() }))));
+        Ok(p)
+    });
+    let up = Fake::start(oracle(true, Duration::from_millis(5)));
+    let mut c = config(ServeMode::Serve, &up.url(), &up.url());
+    c.factory = factory;
+    let srv = start(c).unwrap();
+    // one sequential caller, never waiting for the learner
+    let ag = agent();
+    let mut r = Xoshiro::new(3);
+    let t = Instant::now();
+    for _ in 0..200 {
+        let e = r.uniform() < 0.35;
+        let st = state_text(&mut r, e);
+        assert_eq!(post_with(&ag, srv.addr, "/v1/systemone", &request(RUNE, &st, spec()), &[]).status, 200);
+    }
+    let sent_in = t.elapsed();
+    assert!(srv.wait_idle(Duration::from_secs(30)));
+    assert!(calls.load(Ordering::SeqCst) >= 1, "the slow refit ran");
+    assert!(sent_in > Duration::from_millis(600), "the stream outlasted the refit ({sent_in:?})");
+    assert_eq!(srv.status()["local_busy"], 0, "no request waited out a refit");
+}

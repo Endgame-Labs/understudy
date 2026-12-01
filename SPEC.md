@@ -681,14 +681,16 @@ it learns from every forward and keeps auditing after graduation. Its state is a
   Temp files are created exclusively (never through a pre-planted symlink), and error messages print URLs without
   their query, fragment, or credentials. Prints the model directory on stdout.
 - `understudy demo run [--bind 127.0.0.1:8787] [--requests N] [--keep-running]`, `understudy demo lead [--bind
-  127.0.0.1:8790]`, `understudy demo send [--to http://127.0.0.1:8787] [--requests N] [--key-env VAR]`: the demo
+  127.0.0.1:8790]`, `understudy demo send [--to http://127.0.0.1:8787] [--requests N] [--key-env VAR] [--rate 200]`: the demo
   (`src/demo.rs`). The binary embeds `data/output_kind` (question, items with ground truth, Rune's recorded answers). `lead`
   answers `POST /v1/systemone` for those states from the recorded answers (every question of the request gets the state's
   answer; another state is a 404 `unknown_state`); `send` posts the 600 states in order with model `demo-lead` and question
-  name `output_kind`, and prints a JSON summary (requests, answered by the lead and locally, errors, first local request,
+  name `output_kind`, at most `--rate` per second (default 200; 0 sends each as soon as the previous one is answered), and prints a JSON summary (requests, answered by the lead and locally, errors, first local request,
   local agreement with the recorded answers, and accuracy against ground truth with and without Understudy); `run` starts
   the lead on a free loopback port and an in-memory `serve` (mode `serve`, `keywords`, default graduation settings) in one
-  process, sends the traffic, and prints progress and the summary.
+  process, sends the traffic, and prints progress and the summary. `run` waits for the proxy to finish learning from each
+  answer (and to install any refit) before sending the next request, and seeds the audit draws (`ServeConfig::audit_seed`),
+  so it prints the same result on every run.
 - `understudy model status`: prints the resolved model directory, its revision and pinned revision, and `ok`,
   `MISSING` or `MISMATCH` for each file. It hashes ~1.5 GB (a few seconds); exits 1 unless all three match. It
   follows the same lookup as loading, including `EG2_MODEL_DIR` (revision unknown).
@@ -796,8 +798,8 @@ carries `x-understudy: lead` (forwarded), `local` (answered here) or `error` (th
   the learners and the capture log records what the understudent would have answered, its eligibility, and whether it agreed.
 - `serve` (default): answer locally only when **every** question in the request is a known learner that is graduated and eligible
   (the routing of `judge`: tiers, confidence, novelty, demotion). Otherwise the whole request is forwarded as in shadow
-  (mixed local/lead answers are not produced). A busy namespace (a refit holds it for longer than `--local-wait-ms`,
-  default 5) forwards too. The local response is `{"model": <the request's model>, "answers": {<each submitted name>:
+  (mixed local/lead answers are not produced). A busy namespace (the worker holds it for longer than `--local-wait-ms`,
+  default 5, which a refit or a save no longer does for more than a moment) forwards too. The local response is `{"model": <the request's model>, "answers": {<each submitted name>:
   {"type","choice","confidence","probabilities"}}, "usage": {"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}`
   (`noul`: `{"type":"noul","noul":p}`; `score`: `{"type":"score","score","confidence","probabilities"}`), HTTP 200 with
   `x-understudy: local`. A share `audit_rate` (`--audit-rate`, default 0.1) of local answers is also sent to the lead in the
@@ -833,6 +835,13 @@ its own `Proxy` (its own mutex, its own snapshot under `--snapshot-dir/<upstream
 learned requests, at shutdown, and when idle). Rune and Jev, or `jev-latest` and `jev-preview`, never share a learner. The
 queue is bounded (`--queue`, default 1024 per namespace); when it is full the job is dropped and counted (`learn_dropped`
 in `/status` and the capture line), never waited for. A refit therefore stalls neither responses nor other namespaces.
+**A refit and a save hold the namespace only briefly.** A refit that comes due while learning (`Proxy::defer_refits`) is
+not run under the namespace's mutex: the worker copies its inputs (the training examples, sharing their encodings, and the
+tiers' featurizers) under the mutex, releases it, computes the fits and their cross-validation, and takes the mutex again
+only to install the new fits (the `Arc<Fit>` swap and, for `auto`, the choice of the serving candidate). Until then the
+previous fits answer, and an audit of an answer they served compares against the fit version that served it. A snapshot
+save copies the proxy's state under the mutex (fits and encodings are shared, not copied) and writes the files without it.
+An `auto` question's first refit after the encoder designs join still encodes its kept states under the mutex.
 `SIGTERM` and `SIGINT` start a shutdown (exit status 0 when it completes; a second signal exits at once with 130). Shutdown
 stops accepting, then waits (up to 30 s) for outstanding race lead calls and audits, so a late lead answer is still
 recorded as an audit and a training example; anything still running after that is logged as abandoned. The queued learning

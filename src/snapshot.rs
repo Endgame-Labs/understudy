@@ -354,35 +354,43 @@ pub fn read_meta(dir: &Path) -> Result<Value> {
 
 /// Save the proxy's state to `dir`.
 pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
-    crate::private::create_dir_all(dir)?;
-    crate::private::create_dir_all(&dir.join("states"))?;
-    // a fresh directory for this save's fits: the ones snapshot.json names now stay intact until it is replaced
-    let fits_name = new_fits_dir_name(dir);
-    let fits = dir.join(&fits_name);
-    crate::private::create_dir_all(&fits)?;
-    // encodings are immutable files named by key and contents: written once, never rewritten in place
-    let mut live: HashSet<String> = HashSet::new();
+    capture(proxy).write(dir)
+}
+
+/// A proxy's state as a snapshot saves it, taken in memory (`capture`) and written later (`Captured::write`), so a
+/// server holds the proxy only while it is copied, not while files are written. Fits and encodings are shared, not
+/// copied: they are never changed in place.
+pub struct Captured {
+    /// Encodings by file stem.
+    encodings: Vec<(String, Arc<Encoding>)>,
+    /// Fits by file name.
+    fits: Vec<(String, Arc<Fit>)>,
+    file: SnapshotFile,
+}
+
+/// Take the proxy's state for a snapshot.
+pub fn capture(proxy: &Proxy) -> Captured {
+    let mut encodings = vec![];
+    let mut seen: HashSet<String> = HashSet::new();
     for s in &proxy.understudents {
         for e in &s.examples {
             let Some(stem) = state_file(e) else { continue };
-            if live.insert(stem.clone()) {
-                let p = dir.join("states").join(format!("{stem}.safetensors"));
-                if !p.exists() {
-                    write_encoding(&p, &e.enc)?;
-                }
+            if seen.insert(stem.clone()) {
+                encodings.push((stem, e.enc.clone()));
             }
         }
     }
+    let mut fits = vec![];
     let mut understudents = vec![];
     for s in &proxy.understudents {
         let ladder = s.is_tiered();
         let one = s.serving();
         if ladder {
             for t in &s.tiers {
-                write_fit(&fits.join(format!("{}.{}.safetensors", s.key, t.kind.name())), &t.serving.fit)?;
+                fits.push((format!("{}.{}.safetensors", s.key, t.kind.name()), t.serving.fit.clone()));
             }
         } else {
-            write_fit(&fits.join(format!("{}.safetensors", s.key)), &one.fit)?;
+            fits.push((format!("{}.safetensors", s.key), one.fit.clone()));
         }
         understudents.push(UnderstudentFile {
             name: s.name.clone(),
@@ -413,9 +421,9 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
                 .collect(),
         });
     }
-    let pf = SnapshotFile {
+    let file = SnapshotFile {
         format: FORMAT.into(),
-        fits: fits_name.clone(),
+        fits: String::new(),
         encoder: proxy.encoder.fingerprint(),
         featurizer: proxy.fz.clone(),
         settings: proxy.settings.clone(),
@@ -424,26 +432,54 @@ pub fn save(proxy: &Proxy, dir: &Path) -> Result<()> {
         seq: proxy.seq,
         understudents,
     };
-    sync_dir(&fits);
-    sync_dir(&dir.join("states"));
-    write_atomic(&dir.join("snapshot.json"), &serde_json::to_vec_pretty(&pf)?)?;
-    sync_dir(dir);
-    // the new snapshot is in place: drop the previous saves' fits and the encodings no example references any more
-    for f in std::fs::read_dir(dir)? {
-        let p = f?.path();
-        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        if p.is_dir() && (name == "fits" || name.starts_with("fits.")) && name != fits_name {
-            std::fs::remove_dir_all(&p)?;
+    Captured { encodings, fits, file }
+}
+
+impl Captured {
+    /// Write the snapshot to `dir`: new encodings and this save's fits first, then `snapshot.json` atomically, then the
+    /// previous saves' fits and unreferenced encodings are removed.
+    pub fn write(self, dir: &Path) -> Result<()> {
+        let Captured { encodings, fits: fit_files, mut file } = self;
+        crate::private::create_dir_all(dir)?;
+        crate::private::create_dir_all(&dir.join("states"))?;
+        // a fresh directory for this save's fits: the ones snapshot.json names now stay intact until it is replaced
+        let fits_name = new_fits_dir_name(dir);
+        let fits = dir.join(&fits_name);
+        crate::private::create_dir_all(&fits)?;
+        // encodings are immutable files named by key and contents: written once, never rewritten in place
+        let mut live: HashSet<String> = HashSet::new();
+        for (stem, enc) in &encodings {
+            live.insert(stem.clone());
+            let p = dir.join("states").join(format!("{stem}.safetensors"));
+            if !p.exists() {
+                write_encoding(&p, enc)?;
+            }
         }
-    }
-    for f in std::fs::read_dir(dir.join("states"))? {
-        let p = f?.path();
-        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        if p.extension().is_some_and(|x| x == "safetensors") && !live.contains(&stem) {
-            std::fs::remove_file(&p)?;
+        for (name, fit) in &fit_files {
+            write_fit(&fits.join(name), fit)?;
         }
+        file.fits = fits_name.clone();
+        sync_dir(&fits);
+        sync_dir(&dir.join("states"));
+        write_atomic(&dir.join("snapshot.json"), &serde_json::to_vec_pretty(&file)?)?;
+        sync_dir(dir);
+        // the new snapshot is in place: drop the previous saves' fits and the encodings no example references any more
+        for f in std::fs::read_dir(dir)? {
+            let p = f?.path();
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            if p.is_dir() && (name == "fits" || name.starts_with("fits.")) && name != fits_name {
+                std::fs::remove_dir_all(&p)?;
+            }
+        }
+        for f in std::fs::read_dir(dir.join("states"))? {
+            let p = f?.path();
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            if p.extension().is_some_and(|x| x == "safetensors") && !live.contains(&stem) {
+                std::fs::remove_file(&p)?;
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Whether an encoding holds nothing (an example recorded while its question was lead-only).

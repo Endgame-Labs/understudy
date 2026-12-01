@@ -551,9 +551,9 @@ curl -s http://127.0.0.1:8787/status
 
 A learner's `state` is `learning`, `graduated`, `demoted`, or `lead_only`. A namespace whose saved snapshot belongs to a
 different upstream, or that cannot be built for another reason, shows a clear `error`, forwards everything, and makes
-`/healthz` a 503. `learners` is the string `"busy"` while a refit holds the namespace. `understudy status --snapshot DIR`
-prints each learner's mode, threshold, readout, cross-validated agreement and coverage, and audit window from a saved
-snapshot, without loading the model.
+`/healthz` a 503. `learners` is the string `"busy"` while the namespace's worker holds it (learning one answer, or swapping
+a refit's fits in). `understudy status --snapshot DIR` prints each learner's mode, threshold, readout, cross-validated
+agreement and coverage, and audit window from a saved snapshot, without loading the model.
 
 ## Capture log
 
@@ -601,6 +601,6 @@ snapshot, without loading the model.
   coding but `chunked`, bare line feeds, and a chunk not followed by CRLF are errors that close the connection. More than 32
   trailers are refused. A request has `--read-deadline-secs` in total to arrive and a response `--write-timeout-secs` to be
   taken. 204 carries no `Content-Length`; 304 keeps the upstream's.
-- **A busy namespace forwards.** In `serve` mode, if a refit holds the namespace longer than `--local-wait-ms`, the request is
-  forwarded (`local_busy`).
+- **A busy namespace forwards.** In `serve` mode, if the worker holds the namespace longer than `--local-wait-ms`, the
+  request is forwarded (`local_busy`). Refits and snapshot saves run without holding it, so this is rare.
 - **Never point a live production caller at it** until it has run in `--mode shadow` and its capture log agrees with the lead ([production pilot](production-pilot.md)).

@@ -170,7 +170,7 @@ true class. Every request line with status 200 that asks the question counts, wi
 applies that rule: a request counts as local when every question in it has `would_answer_local`, and one opaque question
 or one question without a prediction makes it a forwarded request. The served answer on a forwarded request is the
 lead's, so its labeled items count in both accuracies. A shadow line does not record caller verification or a refit
-holding the namespace, which also forward a request in `serve` (counted in `local_unverified` and `local_busy`), so
+the worker holding the namespace, which also forward a request in `serve` (counted in `local_unverified` and `local_busy`), so
 shadow coverage is an upper bound. In a `serve` or `race` log the script uses `routed`, so the same script scores a
 canary.
 
@@ -279,7 +279,7 @@ jq -s -c 'map(select(.kind == "request" and .routed == "lead" and .status == 200
   [per-design latency table](benchmarks.md#latency): about 0.1 ms at p50 for the model-free designs, and 66 to 89 ms at
   p50 and 172 to 476 ms at p99 for `deep`. Measure it in the canary.
 - In `serve` mode a request is scored by the understudent before it is forwarded, so a forwarded call also pays the serving
-  design's prediction time, plus up to `--local-wait-ms` (5 ms) when a refit holds the namespace (counted in `local_busy`).
+  design's prediction time, plus up to `--local-wait-ms` (5 ms) when the namespace's worker holds it (counted in `local_busy`).
   With an encoder design that is tens of milliseconds on every forwarded call. `--mode race` starts the lead call first and
   avoids it, at the price of calling the lead on every request.
 - The route's p99 is a mixture. With coverage `c`, the slowest 1% of requests are lead calls whenever `1 − c` is well above
@@ -447,7 +447,7 @@ The counters count since the process started.
 | `audits`, `audits_skipped` | background audits of local answers; skipped ones (over `--max-audits`) slow demotion down |
 | `race_local`, `race_lead`, `race_capped` | in `race`, who answered first; capped requests behaved as in `serve` |
 | `local_unverified`, `unauthorized` | callers forwarded because the lead has not accepted them recently; requests refused for a missing listener key |
-| `local_busy` | requests forwarded because a refit held the namespace past `--local-wait-ms` |
+| `local_busy` | requests forwarded because the namespace's worker held it past `--local-wait-ms` (rare: refits and saves do not hold it) |
 | `learn_dropped`, `post_dropped`, `learn_errors` | lost training examples, capture lines, or audits; a growing count means the queues cannot keep up |
 | `upstream_errors`, `response_too_large`, `rejected` | lead failures, passed through to callers, and requests Understudy refused (an unknown path, an invalid body, or an unknown model) |
 | `namespaces_refused`, `learners_refused` | traffic past `--max-namespaces` or `--max-learners`, forwarded and never learned |

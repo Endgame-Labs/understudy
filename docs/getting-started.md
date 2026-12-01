@@ -38,7 +38,7 @@ It starts three things in one process:
 | `understudy serve` | the proxy on `127.0.0.1:8787` (`--bind` changes it), in `serve` mode, in memory (no capture log, no snapshots), with the `keywords` understudent |
 | the caller | sends the 600 states through the proxy in order, one request each, and counts who answered |
 
-It takes about a second on a laptop. Progress goes to stderr, and the summary to stdout:
+It takes about two seconds on a laptop. Progress goes to stderr, and the summary to stdout:
 
 ```text
 understudy demo:  50 requests:  50 answered by the lead,   0 locally
@@ -47,19 +47,19 @@ understudy: refit d7d0867bfb946375 in 0.09s: n=100 readout="keywords" mode="symm
 understudy demo: request 102 was answered locally: the question graduated
 understudy demo: 150 requests: 126 answered by the lead,  24 locally
 ...
-understudy demo: 600 requests: 309 answered by the lead, 291 locally
+understudy demo: 600 requests: 275 answered by the lead, 325 locally
 ```
 
 ```json
 {
   "requests": 600,
-  "answered_by_lead": 309,
-  "answered_locally": 291,
+  "answered_by_lead": 275,
+  "answered_locally": 325,
   "errors": 0,
   "first_local_request": 102,
-  "local_share_pct": 48.5,
-  "local_agreement_with_lead_pct": 97.9,
-  "accuracy_vs_ground_truth_pct": 95.8,
+  "local_share_pct": 54.2,
+  "local_agreement_with_lead_pct": 97.2,
+  "accuracy_vs_ground_truth_pct": 96.2,
   "lead_only_accuracy_vs_ground_truth_pct": 95.8
 }
 ```
@@ -72,8 +72,11 @@ What happened:
 3. From request 102 on, Understudy answered the requests it was confident about itself (`x-understudy: local`) and kept
    forwarding the rest, learning from each forwarded answer and refitting every 100 examples. About one local answer in
    ten was also sent to the lead in the background as an audit.
-4. Local answers matched the lead's recorded answer 97.9% of the time. Against the dataset's ground truth, the mix of local
-   and lead answers was as accurate as calling the lead every time (95.8%).
+4. Local answers matched the lead's recorded answer 97.2% of the time. Against the dataset's ground truth, the mix of local
+   and lead answers was 96.2% accurate, against 95.8% for calling the lead every time.
+
+The demo waits for each answer to be learned (and any refit to be installed) before it sends the next request, and seeds
+the draws that pick which local answers are audited, so it prints the same numbers on every run (measured on x86_64 Linux; another platform's floating point can differ slightly).
 
 `understudy demo run --keep-running` leaves the proxy running afterwards and prints a `curl` command to try it by hand.
 
@@ -96,7 +99,12 @@ understudy demo send                      # to http://127.0.0.1:8787
 
 `serve` uses its default `auto` understudent here, which races the model-free designs (`keywords`, `shape`, `checklist`, and
 `memo`) and serves the best one per question; `--no-model-download` keeps it from fetching the 1.5 GB encoder in the
-background. With these three flags, `serve` writes nothing to disk. Watch terminal 2 for the refits, and query the proxy while it runs:
+background. With these three flags, `serve` writes nothing to disk. `demo send` sends at most 200 requests per second
+(`--rate`), a pace at which the proxy learns from each answer before the next one arrives. Here the result is a range,
+because the proxy learns at its own pace beside the caller: in five runs, 292 to 309 of 600 requests were answered
+locally, the first at request 124 to 150, at 97.7 to 98.0% agreement with the lead and 96.0 to 96.2% accuracy. `--rate 0`
+sends as fast as the proxy answers, which outruns the learner and graduates the question later in the stream. Watch
+terminal 2 for the refits, and query the proxy while it runs:
 
 ```bash
 curl -s http://127.0.0.1:8787/status | jq '{requests, local, lead, learners: [.namespaces[].learners[] | {state, examples}]}'

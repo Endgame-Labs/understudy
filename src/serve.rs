@@ -271,6 +271,9 @@ pub struct ServeConfig {
     pub tenant_header: Option<String>,
     /// Refuse requests without the tenant header (`--require-tenant`).
     pub require_tenant: bool,
+    /// Seed the draws that pick which local answers are audited, so a run with the same traffic audits the same
+    /// requests (`understudy demo run`). None draws from a random seed.
+    pub audit_seed: Option<u64>,
     pub factory: ProxyFactory,
     /// Called under a namespace's lock before each job and when idle: lets an `auto` proxy grow once the encoder is
     /// ready. True when it changed the proxy.
@@ -310,6 +313,7 @@ impl ServeConfig {
             caller_ttl: Some(Duration::from_secs(600)),
             tenant_header: None,
             require_tenant: false,
+            audit_seed: None,
             factory,
             upgrade: None,
         }
@@ -766,7 +770,18 @@ impl Shared {
     }
 
     fn rand01(&self) -> f64 {
-        (self.rand.hash_one(self.seq.fetch_add(1, Relaxed)) >> 11) as f64 / (1u64 << 53) as f64
+        let n = self.seq.fetch_add(1, Relaxed);
+        let bits = match self.cfg.audit_seed {
+            // splitmix64 of the seed and the draw's number
+            Some(seed) => {
+                let mut z = seed.wrapping_add(n.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            }
+            None => self.rand.hash_one(n),
+        };
+        (bits >> 11) as f64 / (1u64 << 53) as f64
     }
 
     fn route(&self, model: &str) -> Option<&Route> {
@@ -1871,6 +1886,8 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
             // The configured rate is kept for the saved snapshot and for serve's own background audits.
             let u = p.settings.audit_rate;
             p.settings.audit_rate = 1.0;
+            // refits run off the lock (see `refit_off_lock`), so local answers keep coming from the current fits
+            p.defer_refits = true;
             *core.proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             u
         }
@@ -1894,29 +1911,39 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
         if !std::mem::take(dirty) {
             return;
         }
-        let mut g = core.proxy.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = g.as_mut() {
+        // copied under the lock (fits and encodings are shared, not copied), written without it
+        let captured = {
+            let mut g = core.proxy.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(p) = g.as_mut() else { return };
             p.settings.audit_rate = user_audit;
-            if let Err(e) = crate::snapshot::save(p, dir) {
-                eprintln!("understudy: saving {}: {e:#}", dir.display());
-            }
+            let c = crate::snapshot::capture(p);
             p.settings.audit_rate = 1.0;
+            c
+        };
+        if let Err(e) = captured.write(dir) {
+            eprintln!("understudy: saving {}: {e:#}", dir.display());
         }
     };
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(job) => {
-                let entry = {
+                let out = {
                     let mut g = core.proxy.lock().unwrap_or_else(|e| e.into_inner());
                     let p = g.as_mut().expect("proxy built");
                     upgrade(&sh, &core, p, &mut dirty);
                     // a panic in a fit must cost one job, not the namespace
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&sh, &core, p, job)));
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let e = process(&sh, &core, p, job);
+                        (e, p.take_refits())
+                    }));
                     p.no_audit = false;
                     r
                 };
-                match entry {
-                    Ok(e) => {
+                match out {
+                    Ok((mut e, refits)) => {
+                        if !refits.is_empty() {
+                            refit_off_lock(&sh, &core, refits, &mut e);
+                        }
                         sh.log(e);
                         dirty = true;
                         since_save += 1;
@@ -1945,6 +1972,53 @@ fn worker(sh: Arc<Shared>, core: Arc<NsCore>, rx: Receiver<Job>) {
                 return;
             }
         }
+    }
+}
+
+/// Compute refits that came due while learning without holding the namespace, then install them under it briefly.
+/// Until then the current fits keep answering, which is what audits and demotion assume: an audit compares the
+/// prediction that was served, at the fit version that served it.
+fn refit_off_lock(sh: &Shared, core: &NsCore, jobs: Vec<crate::proxy::RefitJob>, entry: &mut Map<String, Value>) {
+    let mut done = vec![];
+    for j in jobs {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| j.run())) {
+            Ok(d) => done.push(d),
+            Err(_) => {
+                sh.stats.learn_errors.fetch_add(1, Relaxed);
+                eprintln!("understudy: a refit panicked");
+            }
+        }
+    }
+    let mut g = core.proxy.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(p) = g.as_mut() else { return };
+    let refits: Vec<(String, f64, Value)> = done
+        .into_iter()
+        .map(|d| {
+            let si = d.understudent();
+            let (secs, rep) = p.refit_apply(d);
+            (p.understudents[si].name.clone(), secs, rep)
+        })
+        .collect();
+    note_refits(core, p, &refits, entry);
+}
+
+/// Record installed refits: bump the fit versions (so audits of answers from the old fits are stale), and report them in
+/// the capture entry and on stderr.
+fn note_refits(core: &NsCore, p: &Proxy, refits: &[(String, f64, Value)], entry: &mut Map<String, Value>) {
+    if refits.is_empty() {
+        return;
+    }
+    core.fit_version.fetch_add(1, Relaxed);
+    let mut rf = core.refits.lock().unwrap_or_else(|e| e.into_inner());
+    for (n, _, _) in refits {
+        if let Some(s) = p.understudents.iter().find(|s| &s.name == n) {
+            *rf.entry(s.key.clone()).or_insert(0) += 1;
+        }
+    }
+    drop(rf);
+    entry.insert("refits".into(), json!(refits.iter().map(|(n, secs, r)| json!({"question": n, "secs": secs, "n": r["n"], "mode": r["mode"], "cv_agreement": r["cv_agreement"], "cv_coverage": r["cv_coverage"]})).collect::<Vec<_>>()));
+    for (n, secs, rep) in refits {
+        eprintln!("understudy: refit {n} in {secs:.2}s: n={} readout={} mode={} cv_coverage={}", rep["n"], rep["readout"], rep["mode"], rep["cv_coverage"]);
     }
 }
 
@@ -2040,20 +2114,8 @@ fn process(sh: &Shared, core: &NsCore, p: &mut Proxy, job: Job) -> Map<String, V
                     let local = d.eligible && !d.demoted;
                     said.insert(*si, QPred { probs: d.understudent_probs.clone(), eligible: d.eligible, novel: d.novel, demoted: d.demoted, local, mode: d.mode.clone(), readout: d.readout.clone(), tier: None });
                 }
-                if !o.refits.is_empty() {
-                    core.fit_version.fetch_add(1, Relaxed);
-                    let mut rf = core.refits.lock().unwrap_or_else(|e| e.into_inner());
-                    for (n, _, _) in &o.refits {
-                        if let Some(s) = p.understudents.iter().find(|s| &s.name == n) {
-                            *rf.entry(s.key.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    drop(rf);
-                    entry.insert("refits".into(), json!(o.refits.iter().map(|(n, secs, r)| json!({"question": n, "secs": secs, "n": r["n"], "mode": r["mode"], "cv_agreement": r["cv_agreement"], "cv_coverage": r["cv_coverage"]})).collect::<Vec<_>>()));
-                    for (n, secs, rep) in &o.refits {
-                        eprintln!("understudy: refit {n} in {secs:.2}s: n={} readout={} mode={} cv_coverage={}", rep["n"], rep["readout"], rep["mode"], rep["cv_coverage"]);
-                    }
-                }
+                // refits deferred off the lock are noted by the worker once installed; any that ran here are noted now
+                note_refits(core, p, &o.refits, &mut entry);
             }
             Err(e) => {
                 sh.stats.learn_errors.fetch_add(1, Relaxed);
@@ -2196,7 +2258,7 @@ impl Server {
             if Instant::now() >= end {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

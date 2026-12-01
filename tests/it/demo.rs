@@ -15,6 +15,18 @@ fn the_demo_graduates_its_question_and_answers_locally_with_no_lead_account() {
 }
 
 #[test]
+fn the_demo_prints_the_same_result_on_every_run() {
+    // #44: it learns each answer before the next request and seeds its audits, so the documented numbers are exact
+    let a = demo::run("127.0.0.1:0", None, false).unwrap();
+    let b = demo::run("127.0.0.1:0", None, false).unwrap();
+    let key = |s: &demo::Summary| (s.local, s.lead, s.first_local, s.local_agree, s.correct);
+    assert_eq!(key(&a), key(&b));
+    // the numbers in README.md and docs/getting-started.md
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    assert_eq!((a.local, a.lead, a.first_local), (325, 275, Some(102)), "{a:?}");
+}
+
+#[test]
 fn the_demo_lead_answers_only_the_bundled_states() {
     let l = demo::lead("127.0.0.1:0").unwrap();
     let ds = demo::Dataset::bundled().unwrap();

@@ -527,6 +527,111 @@ struct Held {
     resumes: Vec<Option<Resume>>,
 }
 
+/// A refit's inputs, copied from the proxy (`Proxy::refit_prepare`) so its fits can be computed without the proxy.
+pub struct RefitJob {
+    si: usize,
+    key: String,
+    cheap_only: bool,
+    started: Instant,
+    /// The question's training examples (their encodings are shared, not copied).
+    examples: Vec<Example>,
+    tiers: Vec<TierJob>,
+    n_rows: usize,
+    tests: bool,
+    sequential: bool,
+    attempt: usize,
+    fit: FitSettings,
+    rules_settings: RulesSettings,
+    rules_client: Option<Arc<RulesClient>>,
+    rules_state: RulesState,
+    question: Question,
+    tiered: bool,
+    /// The question's tiers (all of them, not only those refitted).
+    n_tiers: usize,
+    seq: u64,
+}
+
+/// One tier to refit: its featurizer, the training rows that hold its features, and what a `rules` refit starts from.
+struct TierJob {
+    i: usize,
+    kind: UnderstudentKind,
+    fz: Featurizer,
+    rows: Vec<usize>,
+    prev_rules: Option<Arc<rules::RuleSet>>,
+    failing: bool,
+}
+
+/// A refit's fits, ready to install (`Proxy::refit_apply`).
+pub struct RefitDone {
+    si: usize,
+    key: String,
+    cheap_only: bool,
+    started: Instant,
+    n_rows: usize,
+    attempt: usize,
+    rules_state: Option<RulesState>,
+    fits: Vec<(usize, Fit)>,
+    report: Value,
+}
+
+impl RefitDone {
+    /// The understudent refitted (its index in the proxy).
+    pub fn understudent(&self) -> usize {
+        self.si
+    }
+}
+
+impl RefitJob {
+    /// The refit's question.
+    pub fn question(&self) -> &str {
+        &self.key
+    }
+
+    /// The understudent being refitted (its index in the proxy).
+    pub fn understudent(&self) -> usize {
+        self.si
+    }
+
+    /// Compute the fits. Reads only the job, so it runs without the proxy.
+    pub fn run(self) -> RefitDone {
+        let grad_z = FitSettings { attempt: self.attempt, ..self.fit.clone() }.grad_z();
+        let (qtype, k) = (self.question.qtype, self.question.k());
+        let mut rules_state: Option<RulesState> = None;
+        let fits: Vec<(usize, Fit)> = self
+            .tiers
+            .iter()
+            .map(|t| {
+                if t.kind == UnderstudentKind::Rules {
+                    let rr: Vec<RuleRow> = self
+                        .examples
+                        .iter()
+                        .filter_map(|e| Some(RuleRow { hash: &e.state, input: e.enc.rules.as_deref()?, y: e.label, seq: e.seq, group: e.group }))
+                        .collect();
+                    let f = &self.fit;
+                    let ctx = RulesCtx { client: self.rules_client.as_deref(), settings: &self.rules_settings, question: &self.question, target: f.target,
+                                         minority: f.minority, min_examples: f.min_examples, seed: f.seed, z: grad_z };
+                    let (fit, state) = rules::fit_rules(&ctx, &rr, t.prev_rules.as_ref(), t.failing, &self.rules_state, self.seq);
+                    rules_state = Some(state);
+                    return (t.i, fit);
+                }
+                let rows: Vec<Row> = t.rows.iter().map(|&j| { let e = &self.examples[j]; Row { enc: &e.enc, y: e.label, w: e.weight(), group: e.group } }).collect();
+                let s = FitSettings { understudent: t.kind, attempt: self.attempt, ..self.fit.clone() };
+                (t.i, fit_understudent(&t.fz, qtype, k, &rows, &s))
+            })
+            .collect();
+        let mut report = fits.last().map_or(Value::Null, |(_, f)| f.report.clone());
+        if self.tiered {
+            let m: Map<String, Value> = fits.iter().zip(&self.tiers).map(|((_, f), t)| (t.kind.name().to_string(), f.report.clone())).collect();
+            report["tiers"] = Value::Object(m);
+            report["refit"] = json!(if self.cheap_only { "cheap" } else { "all" });
+        }
+        if self.sequential && self.tests {
+            report["graduation"] = json!({"policy": "sequential", "attempt": self.attempt, "z": grad_z, "candidates": self.n_tiers.max(1)});
+        }
+        RefitDone { si: self.si, key: self.key, cheap_only: self.cheap_only, started: self.started, n_rows: self.n_rows, attempt: self.attempt, rules_state, fits, report }
+    }
+}
+
 pub struct Proxy {
     pub settings: Settings,
     /// The base featurizer: a single understudent's, or a ladder's deep tier's (layers, attention layer, pair, chunking).
@@ -553,6 +658,11 @@ pub struct Proxy {
     /// `serve`: learn from forwarded answers without auditing the current fit against them (the caller audits the
     /// prediction it actually served). Not saved in snapshots; off by default.
     pub no_audit: bool,
+    /// `serve`: a refit that comes due while learning is not run there but queued for `take_refits`, so the caller can
+    /// compute it without holding the proxy. Not saved in snapshots; off by default.
+    pub defer_refits: bool,
+    /// The refits queued under `defer_refits`: (understudent, cheap tiers only).
+    due: Vec<(usize, bool)>,
 }
 
 impl Proxy {
@@ -571,7 +681,7 @@ impl Proxy {
             .iter()
             .any(|(k, _)| *k == UnderstudentKind::Rules)
             .then(|| Arc::new(RulesClient::new(Box::new(rules::ChatLlm::new(&settings.rules.url).with_key(rules_key(&settings.rules.key_env))))));
-        Proxy { settings, fz, encoder, lead, understudents: vec![], rng, seq: 0, cache: EncCache { cap: 4096, ..Default::default() }, tier_cost: vec![None; tier_fz.len()], tier_fz, rules, disk: None, frozen: false, no_audit: false }
+        Proxy { settings, fz, encoder, lead, understudents: vec![], rng, seq: 0, cache: EncCache { cap: 4096, ..Default::default() }, tier_cost: vec![None; tier_fz.len()], tier_fz, rules, disk: None, frozen: false, no_audit: false, defer_refits: false, due: vec![] }
     }
 
     /// Serve and fill encodings from the on-disk cache in `dir` (see `diskcache`).
@@ -985,63 +1095,83 @@ impl Proxy {
 
     /// Refit an understudent's tiers: all of them, or (`cheap_only`) a ladder's `keywords` and `lite`.
     fn refit_tiers(&mut self, si: usize, cheap_only: bool) -> (f64, Value) {
-        let t = Instant::now();
+        let job = self.refit_prepare(si, cheap_only);
+        let done = job.run();
+        self.refit_apply(done)
+    }
+
+    /// With `defer_refits`: the refits that came due while learning, taken (and their inputs copied) so the caller can
+    /// compute them without holding the proxy (`RefitJob::run`) and then install them (`refit_apply`). Nothing else may
+    /// change the proxy's examples or fits in between.
+    pub fn take_refits(&mut self) -> Vec<RefitJob> {
+        let due = std::mem::take(&mut self.due);
+        due.into_iter().map(|(si, cheap_only)| self.refit_prepare(si, cheap_only)).collect()
+    }
+
+    /// A refit's first step, under the proxy: complete an auto question's examples and copy what the fits read.
+    pub fn refit_prepare(&mut self, si: usize, cheap_only: bool) -> RefitJob {
+        let started = Instant::now();
         if self.understudents[si].is_auto() {
             self.complete_examples(si);
         }
         let st = &self.understudents[si];
+        let training = st.training();
         // an auto race needs every candidate's features on every row (examples recorded while lead-only and not yet
         // completed, or loaded without them, sit out)
         let nt = self.tier_fz.len();
         // an auto candidate is fitted on the rows that hold its features (a row recorded before a design joined, with no
         // state kept to complete it, sits out of that design's fit only)
-        let rows_for = |t: usize| -> Vec<Row> {
-            st.training().into_iter().filter(|e| !st.is_auto() || self.has(t, &e.enc)).map(|e| Row { enc: &e.enc, y: e.label, w: e.weight(), group: e.group }).collect()
-        };
-        let per_tier: Vec<Vec<Row>> = (0..nt.max(st.tiers.len())).map(|t| if t < st.tiers.len() { rows_for(t) } else { vec![] }).collect();
-        let rows: &Vec<Row> = per_tier.iter().max_by_key(|r| r.len()).expect("a tier");
+        let rows_for = |t: usize| -> Vec<usize> { (0..training.len()).filter(|&j| !st.is_auto() || self.has(t, &training[j].enc)).collect() };
+        let per_tier: Vec<Vec<usize>> = (0..nt.max(st.tiers.len())).map(|t| if t < st.tiers.len() { rows_for(t) } else { vec![] }).collect();
+        let rows: &Vec<usize> = per_tier.iter().max_by_key(|r| r.len()).expect("a tier");
         let n_rows = rows.len();
-        let (qtype, k) = (st.question.qtype, st.question.k());
         let which: Vec<usize> = (0..st.tiers.len()).filter(|&i| !cheap_only || cheap(st.tiers[i].kind)).collect();
         // `--graduation sequential`: a refit that runs the graduation test is the question's next attempt (a demoted question
         // re-entering graduation continues the count, so it never starts over)
         let sequential = self.settings.fit.graduation == Graduation::Sequential;
-        let tests = n_rows >= self.settings.fit.min_examples && rows.iter().any(|r| r.y != rows[0].y);
+        let tests = n_rows >= self.settings.fit.min_examples && rows.iter().any(|&j| training[j].label != training[rows[0]].label);
         let attempt = if sequential && tests { st.attempts + 1 } else { st.attempts };
-        let grad_z = FitSettings { attempt, ..self.settings.fit.clone() }.grad_z();
-        let mut rules_state: Option<RulesState> = None;
-        let fits: Vec<(usize, Fit)> = which
+        let tiers = which
             .iter()
             .map(|&i| {
                 let tier = &st.tiers[i];
-                if tier.kind == UnderstudentKind::Rules {
-                    let rr: Vec<RuleRow> = st
-                        .training()
-                        .into_iter()
-                        .filter_map(|e| Some(RuleRow { hash: &e.state, input: e.enc.rules.as_deref()?, y: e.label, seq: e.seq, group: e.group }))
-                        .collect();
-                    let f = &self.settings.fit;
-                    let ctx = RulesCtx { client: self.rules.as_deref(), settings: &self.settings.rules, question: &st.question, target: f.target,
-                                         minority: f.minority, min_examples: f.min_examples, seed: f.seed, z: grad_z };
-                    let failing = tier.serving.fit.mode.is_none() || tier.serving.demoted;
-                    let (fit, state) = rules::fit_rules(&ctx, &rr, tier.serving.fit.rules.as_ref(), failing, &st.rules, self.seq);
-                    rules_state = Some(state);
-                    return (i, fit);
+                TierJob {
+                    i,
+                    kind: tier.kind,
+                    fz: tier.fz.clone(),
+                    rows: per_tier[i].clone(),
+                    prev_rules: tier.serving.fit.rules.clone(),
+                    failing: tier.serving.fit.mode.is_none() || tier.serving.demoted,
                 }
-                let s = FitSettings { understudent: tier.kind, attempt, ..self.settings.fit.clone() };
-                (i, fit_understudent(&tier.fz, qtype, k, &per_tier[i], &s))
             })
             .collect();
-        let tiered = st.is_tiered();
-        let mut report = fits.last().map_or(Value::Null, |(_, f)| f.report.clone());
-        if tiered {
-            let m: Map<String, Value> = fits.iter().map(|(i, f)| (self.understudents[si].tiers[*i].kind.name().to_string(), f.report.clone())).collect();
-            report["tiers"] = Value::Object(m);
-            report["refit"] = json!(if cheap_only { "cheap" } else { "all" });
+        RefitJob {
+            si,
+            key: st.key.clone(),
+            cheap_only,
+            started,
+            examples: training.into_iter().cloned().collect(),
+            tiers,
+            n_rows,
+            tests,
+            sequential,
+            attempt,
+            fit: self.settings.fit.clone(),
+            rules_settings: self.settings.rules.clone(),
+            rules_client: self.rules.clone(),
+            rules_state: st.rules.clone(),
+            question: st.question.clone(),
+            tiered: st.is_tiered(),
+            n_tiers: st.tiers.len(),
+            seq: self.seq,
         }
-        if sequential && tests {
-            report["graduation"] = json!({"policy": "sequential", "attempt": attempt, "z": grad_z, "candidates": st.tiers.len().max(1)});
-        }
+    }
+
+    /// A refit's last step, under the proxy: install the fits computed by `RefitJob::run` (and, for `auto`, choose the
+    /// serving candidate). Returns (seconds since the refit started, report), as `refit`.
+    pub fn refit_apply(&mut self, done: RefitDone) -> (f64, Value) {
+        let RefitDone { si, key, cheap_only, started, n_rows, attempt, rules_state, fits, mut report } = done;
+        assert_eq!(self.understudents[si].key, key, "a refit is applied to the question it was prepared for");
         let target = self.settings.fit.target;
         let st = &mut self.understudents[si];
         st.attempts = attempt;
@@ -1058,7 +1188,7 @@ impl Proxy {
         if self.understudents[si].is_auto() {
             self.finish_race(si, n_rows, &mut report);
         }
-        (t.elapsed().as_secs_f64(), report)
+        (started.elapsed().as_secs_f64(), report)
     }
 
     /// Whether an auto question runs without the embedding model so far (its examples keep their states, so the encoder
@@ -1398,8 +1528,14 @@ impl Proxy {
                 None
             };
             if let Some(cheap_only) = kind {
-                let (secs, rep) = self.refit_tiers(i, cheap_only);
-                refits.push((self.understudents[i].name.clone(), secs, rep));
+                if self.defer_refits {
+                    if !self.due.iter().any(|d| d.0 == i) {
+                        self.due.push((i, cheap_only));
+                    }
+                } else {
+                    let (secs, rep) = self.refit_tiers(i, cheap_only);
+                    refits.push((self.understudents[i].name.clone(), secs, rep));
+                }
             }
         }
         audited

@@ -206,15 +206,20 @@ flowchart LR
 
 - A request thread parses the body, forwards, answers the client, and *then* hands the rest to helper threads.
 - Each upstream and model namespace has one worker that owns its learners. It learns, refits, audits, and saves the snapshot
-  (every `--save-every` learned requests, when idle, and at shutdown).
+  (every `--save-every` learned requests, when idle, and at shutdown). A refit is computed without holding the namespace:
+  the worker copies the training examples, fits and cross-validates without the lock, and takes it again only to swap
+  the new fits in. The previous fits answer until then. A save likewise copies the state under the lock and writes the
+  files without it.
 - `SIGTERM` or `SIGINT` (Ctrl-C, `kill`, `docker stop`, `systemctl stop`) shuts the server down cleanly: it stops accepting
   connections, waits up to 30 s for race lead calls and audits, processes the queued learning jobs, saves every namespace,
   and exits 0. A second signal exits at once with status 130. A save writes its fits to a new directory and replaces
   `snapshot.json` last, so a crash mid-save leaves the previous snapshot intact.
 - The queue is bounded (`--queue`, default 1024 per namespace). When it is full the job is dropped and counted
   (`learn_dropped` in `/status`), never waited for. A refit therefore stalls neither responses nor other namespaces.
-- In `serve` mode a request waits at most `--local-wait-ms` (default 5 ms) for the namespace lock. If a refit holds it
-  longer, the request is forwarded (counted as `local_busy`).
+- In `serve` mode a request waits at most `--local-wait-ms` (default 5 ms) for the namespace lock, which the worker holds
+  only to learn one answer or to swap fits in. If it is held longer, the request is forwarded (counted as `local_busy`).
+  On the demo's traffic at 100 requests per second, `local_busy` went from 80 to 119 of 600 requests (about 15%, when a
+  refit held the lock) to 0 to 2.
 
 ## Namespaces and learners
 

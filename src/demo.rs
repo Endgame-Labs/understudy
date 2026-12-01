@@ -105,12 +105,22 @@ pub struct Summary {
 
 /// Send the first `n` states (all with `None`) to the proxy at `base` (`http://HOST:PORT`), in order, and count what
 /// answered. `progress` is called after every request.
-pub fn send(base: &str, n: Option<usize>, headers: &[(String, String)], mut progress: impl FnMut(&Summary)) -> Result<Summary> {
+pub fn send(base: &str, n: Option<usize>, headers: &[(String, String)], progress: impl FnMut(&Summary)) -> Result<Summary> {
+    send_at(base, n, headers, None, progress)
+}
+
+/// `send`, at most `rate` requests per second (None: each as soon as the previous one is answered).
+pub fn send_at(base: &str, n: Option<usize>, headers: &[(String, String)], rate: Option<f64>, mut progress: impl FnMut(&Summary)) -> Result<Summary> {
     let ds = Dataset::bundled()?;
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
     let url = format!("{}/v1/systemone", base.trim_end_matches('/'));
     let mut s = Summary::default();
-    for (state, truth) in ds.items.iter().take(n.unwrap_or(usize::MAX)) {
+    let t0 = Instant::now();
+    for (i, (state, truth)) in ds.items.iter().take(n.unwrap_or(usize::MAX)).enumerate() {
+        if let Some(r) = rate.filter(|r| *r > 0.0) {
+            let due = t0 + Duration::from_secs_f64(i as f64 / r);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
         let mut rq = agent.post(&url).set("content-type", "application/json");
         for (k, v) in headers {
             rq = rq.set(k, v);
@@ -145,6 +155,9 @@ pub fn send(base: &str, n: Option<usize>, headers: &[(String, String)], mut prog
     Ok(s)
 }
 
+/// The seed of the demo's audit draws.
+const DEMO_SEED: u64 = 20261201;
+
 /// The demo's proxy: `serve` mode in memory (no snapshots, no capture log) with the `keywords` understudent and the
 /// default graduation settings, forwarding every model to the lead at `lead_url`.
 pub fn serve_config(bind: &str, lead_url: &str) -> Result<ServeConfig> {
@@ -158,6 +171,8 @@ pub fn serve_config(bind: &str, lead_url: &str) -> Result<ServeConfig> {
     let mut c = ServeConfig::new(factory);
     c.bind = bind.to_string();
     c.mode = ServeMode::Serve;
+    // the same audits on every run, so `demo run` prints the same result every time
+    c.audit_seed = Some(DEMO_SEED);
     c.routes = vec![Route { name: "demo".into(), pattern: "*".into(), url: lead_url.to_string(), bearer: None, chat: None, clef: None, tenant: None, decisions: false }];
     Ok(c)
 }
@@ -185,11 +200,10 @@ pub fn run(bind: &str, n: Option<usize>, keep: bool) -> Result<Summary> {
         }
         if s.sent % 50 == 0 {
             eprintln!("understudy demo: {}", line(s));
-            if s.sent % 100 == 0 {
-                // let the learner take the latest answers in (a refit runs every 100 examples) before going on
-                srv.wait_idle(Duration::from_secs(30));
-            }
         }
+        // every answer is learned (and any refit installed) before the next request, so the result does not depend on
+        // how fast this machine learns: the same on every run
+        srv.wait_idle(Duration::from_secs(30));
     })?;
     srv.wait_idle(Duration::from_secs(30));
     eprintln!("understudy demo: done in {:.1} s: {}", t0.elapsed().as_secs_f64(), line(&s));

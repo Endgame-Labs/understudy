@@ -6,6 +6,18 @@ The release steps are in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `serve` computes a refit and writes a snapshot without holding the namespace: it copies the examples (or the state to
+  save) under the lock, fits and cross-validates (or writes the files) without it, and takes the lock again only to swap
+  the new fits in. Requests no longer wait out a refit and fall back to the lead. On the demo's traffic at 100 requests per
+  second, `local_busy` fell from 80 to 119 of 600 requests (about 15%) to 0 to 2, and local answers rose from 249 to 274 to
+  306 to 326 (`keywords` and `auto`). (#44)
+- `understudy demo run` learns each answer (and installs any refit) before sending the next request and seeds its audit
+  draws, so it prints the same result on every run: 325 of 600 requests answered locally, the first at request 102,
+  97.2% agreement with the lead, and 96.2% accuracy against 95.8% for the lead alone. `understudy demo send` sends at most
+  200 requests per second (`--rate`), and the docs quote its result as a range. (#44)
+
 ## [0.3.1] - 2026-12-01
 
 Security and correctness fixes: a revoked key stops getting local answers at once, the caller check and tenant header

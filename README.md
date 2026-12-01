@@ -52,7 +52,7 @@ Prebuilt binaries ship for Linux and macOS (`x86_64` and `aarch64`). [docs/insta
 understudy demo run
 ```
 
-In one process, it starts a built-in demo lead (replaying 600 recorded Rune answers for the synthetic `output_kind` dataset), an in-memory `understudy serve` with the `keywords` understudent, and a caller sending the 600 requests in order. In about a second on a laptop, the question graduates after 100 examples (first local answer at request 102) and answers 291 of 600 requests locally (48.5%), at 97.9% agreement with the lead and 95.8% accuracy against the ground truth (matching the lead alone).
+In one process, it starts a built-in demo lead (replaying 600 recorded Rune answers for the synthetic `output_kind` dataset), an in-memory `understudy serve` with the `keywords` understudent, and a caller sending the 600 requests in order. In about two seconds on a laptop, the question graduates after 100 examples (first local answer at request 102) and answers 325 of 600 requests locally (54.2%), at 97.2% agreement with the lead and 96.2% accuracy against the ground truth (the lead alone: 95.8%). The demo waits for each answer to be learned before sending the next request and seeds its audit draws, so these numbers are the same on every run.
 
 Pass `--keep-running` to leave the proxy listening for manual `curl` calls, or run `understudy demo lead` and `understudy demo send` around a separate `understudy serve` process. With the container image, run `docker run --rm ghcr.io/endgame-labs/understudy:latest demo run`. See [docs/getting-started.md](docs/getting-started.md) for the full walkthrough.
 
