@@ -351,8 +351,8 @@ for about $2 of CPU with the cheap designs (about $830 with the encoder designs)
   with `truth`, kept out of git under `data-private/` if it is private), record the lead's answers with
   `understudy-bench teach`, replay with `understudy-bench run --data-dir DIR`, and compare `acc_system` with `acc_lead` per
   design. Then pin the design that keeps accuracy (`--understudent NAME`, or `auto --candidates` without the harmful one), or
-  raise `--target`. A production pilot recipe is planned in
-  [issue #24](https://github.com/Endgame-Labs/understudy/issues/24).
+  raise `--target`. The [production pilot](production-pilot.md) gives the full recipe for live traffic: shadow mode,
+  independent labels, per-class errors, p99 latency, and rollback thresholds.
 - **Realized agreement can dip under the target.** A few designs graduated and then realized agreement just under 0.90 on the
   rest of the stream: Jev payment_flip `probe` 89.6%, and politer_reply `shape` 88.9% (2 demotions). A pointwise certificate
   re-tested at every refit is optimistic. Audits and demotion are the backstop, and `--graduation sequential` removes the effect

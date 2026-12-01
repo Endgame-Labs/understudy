@@ -92,7 +92,7 @@ graduates, a question that cannot be learned stays on the lead.
    understudy serve --lead-url <your lead's /v1/systemone URL>
    ```
 
-   It forwards every request to the lead until a question graduates, then answers that question itself; add `--mode shadow` to watch without answering. By default it writes a capture log (`understudy-capture.jsonl`) and snapshots (`understudy-snapshots/`) in the working directory; add `--no-capture --no-snapshots` to keep everything in memory. See [security](docs/security.md#what-it-writes-to-disk) for what they hold.
+   It forwards every request to the lead until a question graduates, then answers that question itself; add `--mode shadow` to watch without answering. By default it writes a capture log (`understudy-capture.jsonl`) and snapshots (`understudy-snapshots/`) in the working directory; add `--no-capture --no-snapshots` to keep everything in memory. See [security](docs/security.md#what-it-writes-to-disk) for what they hold. Before answering production traffic locally, follow the [production pilot](docs/production-pilot.md): shadow mode, independent labels, per-class errors, p99 latency, and rollback thresholds.
 
 3. **Point your app at it**
 
@@ -219,6 +219,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and [docs/bench
 | [docs/api.md](docs/api.md) | request and response schema, error passthrough, modes, flags, status endpoints, capture log, limits |
 | [docs/examples.md](docs/examples.md) | graduating a gate, lead-only fallback on broad questions, replay benchmarking, train ladder |
 | [docs/benchmarks.md](docs/benchmarks.md) | benchmark method, metrics, agreement versus ground-truth accuracy, cost at scale, per-question results, limitations |
+| [docs/production-pilot.md](docs/production-pilot.md) | shadow mode on time-ordered traffic, evaluation against independent labels, per-class errors, p99 latency, rollback thresholds, canary, monitoring |
 | [SPEC.md](SPEC.md) | wire types, statistical formulas, file formats, CLI flags, snapshot format |
 | [AGENTS.md](AGENTS.md) | repository conventions for coding agents |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and sending a pull request |

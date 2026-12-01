@@ -114,8 +114,7 @@ lead-only (or loaded from an old snapshot) sit out a refit until they are encode
 ### Harmful candidates
 
 `auto` does not exclude a candidate that loses accuracy against the ground truth. Where accuracy matters, evaluate the question on labeled data before serving it (the replay recipe is in
-[Limitations](../benchmarks.md#limitations); a production pilot recipe is planned in
-[issue #24](https://github.com/Endgame-Labs/understudy/issues/24)), then pin the design that keeps accuracy with
+[Limitations](../benchmarks.md#limitations); the recipe for live traffic is the [production pilot](../production-pilot.md)), then pin the design that keeps accuracy with
 `--understudent NAME`, drop the harmful one from `--candidates`, or raise `--target` (at 0.97 every graduated design in
 the committed replays stayed within 9 items of 600 of the lead's accuracy).
 

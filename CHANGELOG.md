@@ -17,6 +17,10 @@ commands, benchmarks that leave the checkout clean, and fixes for two flaky test
   macOS, fails on compiler warnings, and runs `scripts/smoke`: the documented version check, model-free replay, in-memory
   shadow trial with a clean `SIGTERM` exit, and container entrypoint, from a clean directory with no network or model.
   (#14, #27, #31)
+- `docs/production-pilot.md`: a recipe for enabling local answers on production traffic. It covers shadow mode on
+  representative, time-ordered traffic, evaluation against independent labels joined to the capture log by `state_sha`,
+  per-class error rates, p50 and p99 latency from the capture log, rollback thresholds and a graduation policy chosen
+  before enabling local answers, a canary, the rollback, and monitoring of `/status`, audits, and demotions. (#24)
 
 ### Changed
 

@@ -89,7 +89,8 @@ cap of 100,000 local answers is reached in most trials, so its means are not sho
 The default is `pointwise`. `sequential` would change which questions graduate, and when, on every existing route, so it
 is opt-in. For a new route where a wrong local answer is costly, use `--graduation sequential`, together with a higher
 `--target` where accuracy against the ground truth matters; [Recommendation](#recommendation) gives the coverage it costs
-on the committed streams.
+on the committed streams. The [production pilot](production-pilot.md#thresholds-and-graduation-policy) derives a target from
+an accuracy budget and checks it against independent labels before local answers are enabled.
 
 ## Pipeline
 

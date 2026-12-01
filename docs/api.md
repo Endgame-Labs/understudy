@@ -566,4 +566,4 @@ and coverage, and audit window from a saved snapshot, without loading the model.
   taken. 204 carries no `Content-Length`; 304 keeps the upstream's.
 - **A busy namespace forwards.** In `serve` mode, if a refit holds the namespace longer than `--local-wait-ms`, the request is
   forwarded (`local_busy`).
-- **Never point a live production caller at it** until it has run in `--mode shadow` and its capture log agrees with the lead.
+- **Never point a live production caller at it** until it has run in `--mode shadow` and its capture log agrees with the lead ([production pilot](production-pilot.md)).
